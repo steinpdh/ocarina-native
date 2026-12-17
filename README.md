@@ -4,7 +4,7 @@ The goal here was to play the **The Legend of Zelda: Ocarina of Time** remake on
 corners cut until it runs, but the game as it was made: its original picture, with its own upscaler (running on the NPU), every plant and shadow in place, no input lag, at a frame rate that is real and
 evenly paced.
 
-Made and tested on the AYN Odin 3 and Odin 3 Portal (Snapdragon 8 Elite, Adreno 830, 16 GB, Android 15) in Standard Performance mode, with help from Claude.
+Made and tested on and for the AYN Odin 3 and Odin 3 Portal (Snapdragon 8 Elite, Adreno 830, 16 GB, Android 15) in Standard Performance mode, with help from Claude.
 
 ## Where it comes from
 
