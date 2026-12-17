@@ -1,6 +1,6 @@
 # Ocarina Native
 
-My goal was to play **The Legend of Zelda: Ocarina of Time** for Nintendo Switch 2 on my AYN Odin 3 Portal. Not a version of it with
+The goal here was to play **The Legend of Zelda: Ocarina of Time** for Nintendo Switch 2 on my AYN Odin 3 Portal. Not a version of it with
 corners cut until it runs, but the game as it was made: its original picture, its own upscaler (with help from the NPU), every plant and shadow in place, no input lag, at a frame rate that is real and
 evenly paced.
 
