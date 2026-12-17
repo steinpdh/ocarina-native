@@ -1,7 +1,7 @@
 # Ocarina Native
 
-The goal here was to play **The Legend of Zelda: Ocarina of Time** for Nintendo Switch 2 on my AYN Odin 3 Portal. Not a version of it with
-corners cut until it runs, but the game as it was made: its original picture, its own upscaler (with help from the NPU), every plant and shadow in place, no input lag, at a frame rate that is real and
+The goal here was to play the **The Legend of Zelda: Ocarina of Time** remake on my AYN Odin 3 Portal. Not a version of it with
+corners cut until it runs, but the game as it was made: its original picture, with its own upscaler (running on the NPU), every plant and shadow in place, no input lag, at a frame rate that is real and
 evenly paced.
 
 Made and tested on the AYN Odin 3 and Odin 3 Portal (Snapdragon 8 Elite, Adreno 830, 16 GB, Android 15) in Standard Performance mode, with help from Claude.
@@ -16,12 +16,12 @@ Other games' profiles, nxnative's Mac and iOS players and DroidPlay's desktop ap
 Windows, Linux and the Mac, and other inherited parts this game does not use, were thinned out.
 
 The game's own code runs natively on the handheld's CPU, and its graphics are replayed on the GPU through Vulkan, with its shaders
-translated for it. You bring your own copy of your own game; the handheld prepares the rest. It is made for one game and one version (title
+translated for it. You bring your own copy of your game, the handheld prepares the rest. It is made for one game and one version (title
 `0400486024DEC000`, version 1.1.1), and neither this repository nor the app holds any game file, key or other Nintendo content.
 
 ## Authentic first
 
-- **The game's own picture.** By default it draws at the game's original size, 1440x810, with its own anti-aliasing, and goes to the screen's 1080 rows
+- **The game's own picture.** By default it draws at the game's original size, 1440x810, with its own anti-aliasing, and goes to the screen's 1080p
   through the game's own upscaler, the neural network it ships with. On a Snapdragon 8 Elite that network can run on the NPU, which hands some ms of GPU time back to the game. Shadows default to the size a docked Switch 2 draws them.
 - **Nothing taken out.** No setting removes anything from the game or thins out its world. Settings change how it is drawn and paced, never what is in it.
 - **Real frames, evenly paced.** No frame generation and no interpolation: every frame shown is one the game made. The frame rates on offer are the ones the
@@ -29,7 +29,7 @@ translated for it. You bring your own copy of your own game; the handheld prepar
   timing, so 30 fps looks like 30 fps and not like a stutter between 40 and 24.
 - **Speed found, not faked.** Where a place ran slow, the cause was found and fixed in the code with Perfetto system traces that carry the Adreno's counters
   and the Vulkan render stages, read in Perfetto and Android Performance Analyzer. All of the game's 489 places were measured for shader and graphics pipeline optimization. The app reports each frame's CPU and GPU time separately to Android's performance hints (ADPF), so the handheld clocks for the work that is actually there.
-- **No gimmicks.** The app never slows the game by itself, does not pin the GPU's clock by default, and ships no additional driver: the handheld's own, or one you bring.
+- **No gimmicks.** The app never slows the game by itself, does not pin the GPU's clock by default, and ships no additional driver: works out of the box with Qualcomm's system driver, but you can also try one you bring.
 
 **Status:** in development. In passes over the first place of each of the 45 stages, with the frame rate unlocked, 39 ran at 30 fps or more, 16 of them at 40 or more. Five were under 30: those are still getting worked on. But even steady 24 fps is very playable here.
 
@@ -45,7 +45,7 @@ translated for it. You bring your own copy of your own game; the handheld prepar
 ## Getting started
 
 1. **Install the APK** on the device.
-2. **Open Ocarina Native and tap "Pick your game's .nup"**, then choose the file. The device then prepares the game from it: the code rewritten for Android, about 43,000
+2. **Open Ocarina Native and tap "Pick your game's .nup"**, then choose the file. The device then prepares the game from it: checking the dump, code rewritten for Android, about 43,000
    shaders translated for its GPU, and their pack. That takes about 40 minutes on an Odin 3, with its progress on the screen and in a notification. You can
    pause it and leave. It resumes from where it was. The game then appears in the launcher.
 3. **Press Play.** On a device whose NPU can run the game's upscaler, the app first offers to set that up ([The NPU](docs/android.md#the-npu)). The first start
