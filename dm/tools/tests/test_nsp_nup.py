@@ -1,0 +1,504 @@
+"""NSP script with a NUP container (scripts/pack_nup.py): the container is read and checked, its versions and DLC packed into what the script's later steps read, its control data saved,
+and the script asks for no keys. The NUPs are written here (SPEC v1, https://github.com/a55uka/nup). The run stops at the prerequisite check; no game files, keys or Xcode needed."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / 'dm/tools'))
+import nacp
+import romfs_image
+spec = importlib.util.spec_from_file_location('build_ipa_from_nsp', REPO / 'scripts/build_ipa_from_nsp.py')
+if spec is None or spec.loader is None: raise ImportError('scripts/build_ipa_from_nsp.py')
+nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(nsp)
+pack_nup = nsp.pack_nup
+zstd = pack_nup.zstd
+
+TID = 0x040074A01BF12000   # a game with a profile in dm/games, whose registered version is an update
+VER = 458752
+
+
+def npdm(tid):
+    d = bytearray(0x100)
+    d[:4] = b'META'
+    struct.pack_into('<II', d, 0x70, 0x80, 0x20)
+    d[0x80:0x84] = b'ACI0'
+    struct.pack_into('<Q', d, 0x90, tid)
+    return bytes(d)
+
+
+def tlv(recs):
+    return b''.join(struct.pack('<HHI', t, 0, len(v)) + v for t, v in recs)
+
+
+def write_nup(path, packages, *, update_flags=0):
+    """packages: [(kind, title ID, version, {'exefs': {name: bytes}, 'romfs': {path: bytes}}, meta bytes)] → a NUP file, every file of 200 bytes or more zstd-compressed"""
+    dirs, files, slots, pool = [], [], [], bytearray()
+    def walk(name, tree):   # tree: {name: bytes or dict}; dirs pre-order, children contiguous and sorted
+        d = len(dirs); dirs.append([name, 0, 0])
+        kids = sorted(tree.items(), key=lambda kv: kv[0].encode())
+        first = len(slots); slots.extend([None] * len(kids)); dirs[d][1:] = [first, len(kids)]
+        for j, (n, v) in enumerate(kids):
+            if isinstance(v, bytes): slots[first + j] = ('f', len(files)); files.append((n, v))
+        for j, (n, v) in enumerate(kids):
+            if isinstance(v, dict): slots[first + j] = ('d', walk(n, v))
+        return d
+    def nest(flat):
+        t = {}
+        for p, v in flat.items():
+            *ds, f = p.split('/'); c = t
+            for x in ds: c = c.setdefault(x, {})
+            c[f] = v
+        return t
+    recs = []
+    for kind, tid, ver, tree, meta in packages:
+        t = {k: v if k == 'exefs' else nest(v) for k, v in tree.items()}
+        root = walk('', t)
+        sub = {n: s[1] for n, s in zip(sorted(t), slots[dirs[root][1]:dirs[root][1] + dirs[root][2]])}
+        recs.append([tid, root, sub.get('exefs', 0xFFFFFFFF), sub.get('romfs', 0xFFFFFFFF), ver, kind, meta])
+    def name(s):
+        b = s.encode(); off = len(pool); pool.extend(b); return off, len(b)
+    toc_len = 0x30 + len(recs) * 0x40 + len(dirs) * 0x18 + len(files) * 0x50 + len(slots) * 4
+    pool_off = toc_len
+    names_d = [name(d[0]) for d in dirs]; names_f = [name(f[0]) for f in files]
+    toc_size = (pool_off + len(pool) + 15) // 16 * 16
+    pos = 0x80 + toc_size
+    metas = []
+    for r in recs:
+        metas.append((pos, r[6])); pos = (pos + len(r[6]) + 15) // 16 * 16
+    blob, blobs = pos, []
+    ext = []
+    for n, data in files:
+        stored, codec = (zstd.compress(data), 1) if len(data) >= 200 else (data, 0)
+        if not data: ext.append((0, 0, 0)); continue
+        ext.append((pos, len(stored), codec)); blobs.append((pos, stored)); pos = (pos + len(stored) + 15) // 16 * 16
+    toc = bytearray(struct.pack('<4sIQQQQQ', b'TOC\x01', len(recs), len(dirs), len(files), pool_off, len(pool), 0))
+    for r, (moff, m) in zip(recs, metas):
+        toc += struct.pack('<QIIIIBBHIQI20x', r[0], r[1], r[2], r[3], r[4], r[5], update_flags if r[5] == 1 else 0, 0, 0, moff if m else 0, len(m))
+    for (o, ln), d in zip(names_d, dirs): toc += struct.pack('<IIIIQ', o, ln, d[1], d[2], 0)
+    for (o, ln), (n, data), (eo, es, c) in zip(names_f, files, ext): toc += struct.pack('<IIQQQ32sBBH12x', o, ln, len(data), eo, es, hashlib.sha256(data).digest(), c, 0, 0)
+    for k, i in slots: toc += struct.pack('<I', i if k == 'd' else len(dirs) + i)
+    toc += pool; toc += b'\0' * (toc_size - len(toc))
+    body = bytearray(pos)
+    body[0x80:0x80 + toc_size] = toc
+    for moff, m in metas: body[moff:moff + len(m)] = m
+    for o, b in blobs: body[o:o + len(b)] = b
+    uuid = hashlib.sha256(b''.join(struct.pack('<QIB', r[0], r[4], r[5]) for r in recs)).digest()[:16]
+    body[:0x80] = struct.pack('<4sHHQQ32sQQII16s32s', b'NUP\x01', 0x80, 1, 0x80, toc_size, hashlib.sha256(toc).digest(), blob, pos, len(recs), 0, uuid, b'\0' * 32)
+    Path(path).write_bytes(body)
+
+
+def version(main=b'code', marker='marker', tid=TID):
+    return {'exefs': {'main': main, 'main.npdm': npdm(tid), '.listing': b'not a module'}, 'romfs': {f'dir/{marker}': b'data' * 100, 'empty': b''}}
+
+
+def control_nacp(name, jp, display):   # a console NACP's title entries (0x300 per language, Japanese the third) and display version
+    b = bytearray(0x4000)
+    b[:len(name)] = name.encode(); b[2 * 0x300:2 * 0x300 + len(jp.encode())] = jp.encode(); b[0x3060:0x3060 + len(display)] = display.encode()
+    return bytes(b)
+
+
+T_NAME = 5   # the packer's name label (SPEC 0x0005), which is not the game's name
+META = tlv([(T_NAME, b'TG'), (pack_nup.T_NACP, control_nacp('Test Game', 'テス', '1.2.3')), (pack_nup.T_ICON, b'\xff\xd8 icon')])
+
+
+@unittest.skipIf(zstd is None, 'no zstd module')
+class Base(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup)
+        self.dir = Path(td.name).resolve() / 'game'; self.dir.mkdir()
+        self.path = self.dir / 'game.nup'
+        write_nup(self.path, [(0, TID, 0, version(marker='old'), META), (1, TID, VER, version(main=b'new code', marker='new'), b''),
+                              (2, TID + 0x1001, 0, {'romfs': {'dlcfile': b'dlc'}}, b'')])
+
+    def open(self):
+        n = pack_nup.Nup(self.path); self.addCleanup(n.close); return n
+
+
+class ExeFSNames(unittest.TestCase):
+    def test_rejects_names_that_are_not_path_components(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            target = root / 'sentinel'
+            target.write_bytes(b'original')
+            archive = root / 'game.nup'
+            dst = root / 'build' / 'ExeFS'
+            for name in (str(target), '../sentinel', 'nested/file', '', '.', '..', 'bad\0name'):
+                with self.subTest(name=name):
+                    tree = {'exefs': {name: b'overwritten'}}
+                    write_nup(archive, [(0, TID, 0, tree, b'')])
+                    try:
+                        with pack_nup.Nup(archive) as n:
+                            with self.assertRaisesRegex(pack_nup.Error, 'invalid ExeFS name'):
+                                pack_nup.exefs(n, n.packages[0], dst)
+                    finally:
+                        self.assertEqual(target.read_bytes(), b'original')
+                    self.assertFalse(dst.with_name('ExeFS.partial').exists())
+
+
+class Read(Base):
+    def test_scan(self):
+        n = self.open()
+        app, base, vers, dlc = pack_nup.scan(n)
+        self.assertEqual((app, base.kind, sorted(vers), sorted(dlc)), (TID, 0, [VER], [TID + 0x1001]))
+
+    def test_damaged_file_refused(self):
+        b = bytearray(self.path.read_bytes()); b[0x90] ^= 1; self.path.write_bytes(b)   # a TOC byte
+        with self.assertRaisesRegex(pack_nup.Error, 'SHA-256'): pack_nup.Nup(self.path)
+        self.path.write_bytes(b[:-16])
+        with self.assertRaisesRegex(pack_nup.Error, 'header says'): pack_nup.Nup(self.path)
+
+    def test_damaged_content_refused(self):
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        i = next(i for i, f in enumerate(n.files) if f[5] == 1)
+        b = bytearray(self.path.read_bytes()); b[n.files[i][3] + n.files[i][4] - 1] ^= 0xFF; n.close(); self.path.write_bytes(b)
+        n = self.open()
+        with self.assertRaises(pack_nup.Error): n.read(i)
+
+    def test_no_base_refused(self):
+        write_nup(self.path, [(1, TID, VER, version(), b'')])
+        with self.assertRaisesRegex(pack_nup.Error, 'no base game'): pack_nup.scan(self.open())
+
+    def test_addon_alone_is_not_a_standalone_program(self):
+        write_nup(self.path, [(2, TID + 0x1001, 0, {'romfs': {'dlc': b'dlc'}}, b'')])
+        with self.assertRaisesRegex(pack_nup.Error, 'no base game'): pack_nup.scan(self.open())
+
+    def test_standalone_updates_keep_identity_and_version_checks(self):
+        for packages, error in (([(1, TID, 0, version(), b'')], 'update of version 0'),
+                                ([(1, TID, VER, version(), b'')] * 2, 'two updates of version'),
+                                ([(1, TID, VER, version(), b''), (1, TID + 0x2000, VER + 1, version(tid=TID + 0x2000), b'')], 'different program IDs')):
+            with self.subTest(error=error):
+                write_nup(self.path, packages, update_flags=pack_nup.STANDALONE)
+                with pack_nup.Nup(self.path) as n, self.assertRaisesRegex(pack_nup.Error, error): pack_nup.scan(n)
+
+    def test_folder_or_file(self):
+        self.assertEqual(nsp.nup_file(self.dir), self.path)
+        self.assertEqual(nsp.nup_file(self.path), self.path)
+        (self.dir / 'game.nsp').write_bytes(b'x')
+        self.assertIsNone(nsp.nup_file(self.dir))   # the packages win, as over a dump's layout
+
+
+class Head(Base):
+    def test_first_bytes_of_stored_and_compressed_files(self):   # the survey's manifest: a file of 200 bytes or more is zstd-compressed here, a shorter one stored
+        n = self.open(); base = next(k for k in n.packages if k.kind == pack_nup.BASE)
+        romfs = {name: i for name, _, i in n.children(base.romfs)}
+        big = n.child(romfs[b'dir'], b'old')   # dir/old: 400 bytes
+        self.assertEqual(n.files[big][5], 1)
+        self.assertEqual(n.head(big), (b'data' * 100)[:32])
+        self.assertEqual(n.head(big, 1000), b'data' * 100)   # never more than the file
+        self.assertEqual(n.head(romfs[b'empty']), b'')
+        write_nup(self.path, [(0, TID, 0, {'exefs': version()['exefs'], 'romfs': {'short': b'abc'}}, b'')])
+        n = self.open(); k = n.packages[0]
+        self.assertEqual(n.head(n.child(k.romfs, b'short')), b'abc')
+
+
+class InPlace(Base):   # pack_nup.in_place: a DMROMFS2 image over the container, for Android's packing app (the host's side is t_fs "RomFS image over its container")
+    TREE = {'a': b'hello', 'dir/big': b'data' * 100, 'empty': b'', 'bad.zs': b'\0\0\0\0xyz', 'good.zs': zstd.compress(b''.join(hashlib.sha256(bytes([i])).digest() for i in range(10))) if zstd else b''}   # 300+ bytes: the container compresses it too
+
+    def image(self):
+        write_nup(self.path, [(0, TID, 0, {'exefs': version()['exefs'], 'romfs': self.TREE}, b'')])
+        n = self.open(); img = self.dir / 'RomFS.nup.img'
+        return n, img, pack_nup.in_place(n, n.packages[0].romfs, img, threads=2)
+
+    def test_raw_files_point_into_the_container_and_compressed_ones_are_unpacked(self):
+        n, img, (nraw, raw_bytes, nun, un_bytes, bad) = self.image()
+        data, nup = img.read_bytes(), self.path.read_bytes()
+        magic, _, _, _ = romfs_image.HEAD.unpack_from(data)
+        self.assertEqual(magic, romfs_image.MAGIC2)
+        self.assertEqual(romfs_image.BASE.unpack_from(data, romfs_image.HEAD.size), (len(nup), 0x18, n.toc_sha))
+        self.assertEqual(nup[0x18:0x38], n.toc_sha)   # the mark the host reads
+        idx = romfs_image.read_index(img, flags=True)
+        for path, content in self.TREE.items():
+            _, a, b, fl = idx[path]
+            self.assertEqual((nup if fl & romfs_image.ENT_BASE else data)[a:a + b], content, path)
+            self.assertEqual(bool(fl & romfs_image.ENT_BASE), 0 < len(content) < 200, path)   # write_nup stores files under 200 bytes raw
+        self.assertEqual(idx['dir'][3], 0)
+        self.assertGreaterEqual(len(self.TREE['good.zs']), 200)
+        self.assertEqual((nraw, raw_bytes), (2, 5 + 7))   # a, bad.zs
+        self.assertEqual((nun, un_bytes), (2, 400 + len(self.TREE['good.zs'])))   # dir/big, good.zs (its head read as it is unpacked)
+        self.assertEqual(bad, [('bad.zs', 7, b'\0\0\0\0')])   # a .zs that is no zstd stream is named, as check_formats names it
+        self.assertFalse(Path(str(img) + '.part').exists())
+
+    def test_a_damaged_raw_file_stops_it(self):
+        write_nup(self.path, [(0, TID, 0, {'exefs': version()['exefs'], 'romfs': self.TREE}, b'')])
+        b = bytearray(self.path.read_bytes()); at = b.find(b'hello'); b[at] ^= 1; self.path.write_bytes(bytes(b))
+        n = self.open(); img = self.dir / 'RomFS.nup.img'
+        with self.assertRaisesRegex(pack_nup.Error, r'a does not match its SHA-256'): pack_nup.in_place(n, n.packages[0].romfs, img)
+        self.assertFalse(img.exists() or Path(str(img) + '.part').exists())
+
+
+NEW = 0x0400000000123000   # a title no profile has
+
+
+class ImageReuse(Base):
+    def cached(self):
+        n = self.open()
+        _, base, versions, _ = pack_nup.scan(n)
+        directory = pack_nup.romfs_of(versions[VER], base)
+        img = self.dir / 'cached.img'
+        pack_nup.pack(n, directory, img, say=lambda s: None)
+        return n, directory, img
+
+    def invalidate(self, img):
+        stamp = Path(str(img) + '.inputs.json')
+        row = json.loads(stamp.read_text())
+        row['source'] = 'previous-packer'
+        row['image'] = [999] + row['image']
+        stamp.write_text(json.dumps(row))
+
+    def test_old_five_field_stamp_is_verified_and_migrated_without_unpacking(self):
+        n, d, img = self.cached()
+        self.invalidate(img)
+        before = romfs_image.file_identity(img)
+        with mock.patch.object(n, 'copy', side_effect=AssertionError('unpacked')), \
+             mock.patch.object(romfs_image, 'write', side_effect=AssertionError('rewrote image')):
+            self.assertEqual(pack_nup.pack(n, d, img, say=lambda s: None), 'verified')
+        self.assertEqual(romfs_image.file_identity(img), before)
+        row = json.loads(Path(str(img) + '.inputs.json').read_text())
+        self.assertEqual(row['image'], before)
+        with mock.patch.object(pack_nup, 'verified', side_effect=AssertionError('verified twice')):
+            self.assertEqual(pack_nup.pack(n, d, img, say=lambda s: None), 'kept')
+
+    def test_image_of_an_older_layout_is_packed_again(self):   # the check compares romfs_image.layout's bytes, so a format change still repacks
+        n, d, img = self.cached()
+        self.invalidate(img)
+        layout = romfs_image.layout
+        def newer(ents, end):
+            head, idx = layout(ents, end)
+            return head, idx + b'\0'
+        with mock.patch.object(romfs_image, 'layout', newer):
+            self.assertIsNone(pack_nup.verified(n, pack_nup.entries(n, d), str(img)))
+            self.assertEqual(pack_nup.pack(n, d, img, say=lambda s: None), 'packed')
+
+    def test_ctime_only_change_reuses_after_payload_verification(self):
+        n, d, img = self.cached()
+        before = img.read_bytes()
+        os.chmod(img, 0o600)
+        with mock.patch.object(n, 'copy', side_effect=AssertionError('unpacked')):
+            pack_nup.pack(n, d, img, say=lambda s: None)
+        self.assertEqual(img.read_bytes(), before)
+
+    def test_bad_payload_rejected_even_if_size_and_mtime_match(self):
+        n, d, img = self.cached()
+        good = img.read_bytes()
+        st = img.stat()
+        with img.open('r+b') as f:
+            f.seek(romfs_image.HEAD.size)
+            b = f.read(1)
+            f.seek(romfs_image.HEAD.size)
+            f.write(bytes([b[0] ^ 1]))
+        os.utime(img, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.invalidate(img)
+        self.assertIsNone(pack_nup.verified(n, pack_nup.entries(n, d), str(img)))
+        with mock.patch.object(n, 'copy', wraps=n.copy) as copy:
+            self.assertEqual(pack_nup.pack(n, d, img, say=lambda s: None), 'packed')
+        self.assertGreater(copy.call_count, 0)
+        self.assertEqual(img.read_bytes(), good)
+
+    def test_wrong_index_or_truncated_image_is_not_reused(self):
+        n, d, img = self.cached()
+        good = img.read_bytes()
+        for data in [good[:-1], good[:-1] + bytes([good[-1] ^ 1])]:
+            with self.subTest(size=len(data)):
+                img.write_bytes(data)
+                self.assertIsNone(pack_nup.verified(n, pack_nup.entries(n, d), str(img)))
+
+    def test_image_changed_during_verification_is_rejected(self):
+        n, d, img = self.cached()
+        before = romfs_image.file_identity(img)
+        after = before.copy()
+        after[-1] += 1
+        with mock.patch.object(romfs_image, 'file_identity', side_effect=[before, after]):
+            self.assertIsNone(pack_nup.verified(n, pack_nup.entries(n, d), str(img)))
+
+    def test_extract_stage_reports_verified_reuse(self):
+        n = self.open()
+        app, base, versions, _ = pack_nup.scan(n)
+        ex = self.dir / 'extract'
+        version = 'v' + str(VER)
+        dst = ex / version
+        pack_nup.pack_version(n, versions[VER], base, app, dst, say=lambda s: None)
+        self.invalidate(dst / 'RomFS.img')
+        with mock.patch.object(nsp, 'PROG') as progress, \
+             mock.patch.object(romfs_image, 'write', side_effect=AssertionError('rewrote image')):
+            self.assertEqual(nsp.extract_nup(ex, version, versions[VER], base, app, n), dst)
+        self.assertIn('reused (image checked)', progress.end.call_args.args[0])
+
+
+class Pack(Base):
+    def out(self): return self.dir / 'out'
+
+    def test_standalone_updates_keep_their_versions_and_dlc(self):
+        write_nup(self.path, [(1, TID, VER, version(marker='older'), META),
+                              (1, TID, VER + 1, version(main=b'newest', marker='newest'), tlv([(pack_nup.T_ICON, b'new icon')])),
+                              (2, TID + 0x1001, 0, {'romfs': {'dlc': b'dlc'}}, b'')], update_flags=pack_nup.STANDALONE)
+        n = self.open(); app, base, vers, dlc = pack_nup.scan(n)
+        self.assertIsNone(base)
+        self.assertEqual((app, sorted(vers), sorted(dlc)), (TID, [VER, VER + 1], [TID + 0x1001]))
+        app, fam = nsp.scan_nup(self.path); self.addCleanup(fam['nup'].close)
+        have = nsp.nsp_versions(fam)
+        self.assertEqual(set(have), {f'v{VER}', f'v{VER + 1}'})
+        with mock.patch.object(nsp, 'say'):
+            picks = nsp.pick_nsps(fam, have, sorted(have))
+        self.assertTrue(all(b is None and u.version == int(v[1:]) for v, (b, u) in picks.items()))
+        for ver in (VER, VER + 1):
+            out = self.out() / f'v{ver}'
+            pack_nup.pack_version(n, vers[ver], base, app, out, say=lambda s: None)
+            self.assertEqual((out / 'ExeFS/main').read_bytes(), b'code' if ver == VER else b'newest')
+            self.assertIn('dir/older' if ver == VER else 'dir/newest', romfs_image.read_index(out / 'RomFS.img'))
+        self.assertEqual(nacp.name(self.out() / f'v{VER}/control.nacp'), 'Test Game')
+        self.assertEqual(nacp.name(self.out() / f'v{VER + 1}/control.nacp'), 'Test Game')
+        self.assertEqual((self.out() / f'v{VER + 1}/icon.jpg').read_bytes(), b'new icon')
+        pack_nup.pack_dlc(n, app, dlc, self.out() / 'aoc', say=lambda s: None)
+        self.assertIn('dlc', romfs_image.read_index(self.out() / 'aoc/1.img'))
+
+    def test_standalone_update_needs_its_own_romfs(self):
+        write_nup(self.path, [(1, TID, VER, version(), b''),
+                              (1, TID, VER + 1, {'exefs': version()['exefs']}, b'')], update_flags=pack_nup.STANDALONE)
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        with self.assertRaisesRegex(pack_nup.Error, 'no romfs/'):
+            pack_nup.pack_version(n, vers[VER + 1], base, app, self.out())
+        with self.assertRaisesRegex(nsp.BuildError, 'no romfs/'):
+            nsp.extract_nup(self.out(), f'v{VER + 1}', vers[VER + 1], base, app, n)
+        self.assertFalse(self.out().exists())
+
+    def test_standalone_update_needs_main(self):
+        tree = version(); del tree['exefs']['main']
+        write_nup(self.path, [(1, TID, VER, tree, b'')], update_flags=pack_nup.STANDALONE)
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        with self.assertRaisesRegex(pack_nup.Error, 'no exefs/main'):
+            pack_nup.pack_version(n, vers[VER], base, app, self.out())
+        self.assertFalse(self.out().exists())
+
+    def test_empty_base_is_no_base(self):
+        for tree in ({'exefs': {}}, {}, {'exefs': {}, 'romfs': {}}, {'exefs': {'.listing': b'not a file of the game'}}):
+            with self.subTest(tree=tree):
+                write_nup(self.path, [(0, 0, 0, tree, META), (1, TID, VER, version(), b'')])   # the update's flag is clear, as the older packer left it
+                with pack_nup.Nup(self.path) as n:
+                    app, base, vers, _ = pack_nup.scan(n)
+                    self.assertIsNone(base)
+                    self.assertEqual(app, TID)
+                    self.assertEqual(set(nsp.nsp_versions({'base': base, 'updates': sorted(vers.items())})), {f'v{VER}'})
+                    pack_nup.pack_version(n, vers[VER], base, app, self.out(), say=lambda s: None)
+                    self.assertIn('dir/marker', romfs_image.read_index(self.out() / 'RomFS.img'))
+                    self.assertEqual((self.out() / 'ExeFS/main').read_bytes(), b'code')
+                    self.assertEqual(nacp.name(self.out() / 'control.nacp'), 'Test Game')   # application metadata stays on the base record (SPEC §5.1)
+
+    def test_update_metadata_wins_over_the_empty_bases(self):
+        write_nup(self.path, [(0, 0, 0, {}, tlv([(pack_nup.T_ICON, b'old icon')])), (1, TID, VER, version(), tlv([(pack_nup.T_ICON, b'new icon')]))])
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        pack_nup.pack_version(n, vers[VER], base, app, self.out(), say=lambda s: None)
+        self.assertEqual((self.out() / 'icon.jpg').read_bytes(), b'new icon')
+
+    def test_base_with_files_stays_a_base(self):
+        for tree in ({'romfs': {'shared': b'data'}}, {'exefs': version()['exefs']}):
+            with self.subTest(tree=tree):
+                write_nup(self.path, [(0, TID, 0, tree, b''), (1, TID, VER, version(), b'')])
+                with pack_nup.Nup(self.path) as n: self.assertIsNotNone(pack_nup.scan(n)[1])
+
+    def test_selected_version_needs_romfs(self):
+        tree = {'exefs': version()['exefs']}
+        write_nup(self.path, [(0, TID, 0, tree, b''), (1, TID, VER, tree, b'')])
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        with self.assertRaisesRegex(pack_nup.Error, 'no romfs/'):
+            pack_nup.pack_version(n, vers[VER], base, app, self.out())
+        self.assertFalse(self.out().exists())
+
+    def test_update_without_romfs_uses_base(self):
+        write_nup(self.path, [(0, TID, 0, version(marker='base'), b''),
+                              (1, TID, VER, {'exefs': version(main=b'updated')['exefs']}, b'')])
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        pack_nup.pack_version(n, vers[VER], base, app, self.out(), say=lambda s: None)
+        self.assertIn('dir/base', romfs_image.read_index(self.out() / 'RomFS.img'))
+        self.assertEqual((self.out() / 'ExeFS/main').read_bytes(), b'updated')
+
+    def test_mismatched_program_ids_refused(self):
+        write_nup(self.path, [(0, TID, 0, version(), b''), (1, TID, VER, version(tid=TID + 0x2000), b'')])
+        with self.assertRaisesRegex(pack_nup.Error, 'different program IDs'): pack_nup.scan(self.open())
+
+    def test_update_packed_on_its_own_with_control_data(self):
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        pack_nup.pack_version(n, vers[VER], base, app, self.out() / 'u', say=lambda s: None)
+        u = self.out() / 'u'
+        self.assertEqual((u / 'ExeFS/main').read_bytes(), b'new code')
+        self.assertFalse((u / 'ExeFS/.listing').exists())
+        names = romfs_image.read_index(u / 'RomFS.img')
+        self.assertIn('dir/new', names); self.assertNotIn('dir/old', names); self.assertEqual(names['empty'], (False, names['empty'][1], 0))
+        self.assertFalse((u / 'control.nacp').exists())   # the update carries no control data: the script takes the base's
+        pack_nup.pack_version(n, base, base, app, self.out() / 'b', say=lambda s: None)
+        b = self.out() / 'b'
+        self.assertEqual((nacp.name(b / 'control.nacp'), nacp.version(b / 'control.nacp')), ('Test Game', '1.2.3'))
+        self.assertEqual((b / 'icon.jpg').read_bytes(), b'\xff\xd8 icon')
+        jp = (b / 'control.nacp').read_bytes()[2 * 0x300:2 * 0x300 + 0x200].split(b'\0')[0]
+        self.assertEqual(jp.decode(), 'テス')
+
+    def test_name_label_without_nacp_writes_none(self):   # the script then takes the profile's name, as for a dump
+        write_nup(self.path, [(0, TID, 0, version(), tlv([(T_NAME, b'TG'), (pack_nup.T_ICON, b'\xff\xd8 icon')]))])
+        n = self.open(); app, base, _, _ = pack_nup.scan(n)
+        pack_nup.pack_version(n, base, base, app, self.out(), say=lambda s: None)
+        self.assertFalse((self.out() / 'control.nacp').exists())
+        self.assertEqual((self.out() / 'icon.jpg').read_bytes(), b'\xff\xd8 icon')
+
+    def test_repeat_keeps_what_is_unchanged(self):
+        n = self.open(); app, base, vers, _ = pack_nup.scan(n)
+        pack_nup.pack_version(n, vers[VER], base, app, self.out(), say=lambda s: None)
+        main, img = self.out() / 'ExeFS/main', self.out() / 'RomFS.img'
+        before = main.stat().st_ino, img.stat().st_mtime_ns
+        pack_nup.pack_version(n, vers[VER], base, app, self.out(), say=lambda s: None)
+        self.assertEqual((main.stat().st_ino, img.stat().st_mtime_ns), before)
+
+    def test_dlc(self):
+        n = self.open(); app, _, _, dlc = pack_nup.scan(n)
+        aoc = self.out() / 'aoc'; aoc.mkdir(parents=True); (aoc / '7.img').write_bytes(b'gone')
+        pack_nup.pack_dlc(n, app, dlc, aoc, say=lambda s: None)
+        self.assertEqual(sorted(p.name for p in aoc.iterdir()), ['1.img', '1.img.inputs.json'])
+        self.assertIn('dlcfile', romfs_image.read_index(aoc / '1.img'))
+
+    def test_nsp_dlc_not_reused_after_nup(self):   # the NUP packs into the aoc/ the NSP extraction keyed: the same NSPs again extract again
+        n = self.open(); app, _, _, dlc = pack_nup.scan(n)
+        work, logs, p = self.out(), self.out() / 'logs', self.dir / 'dlc.nsp'
+        logs.mkdir(parents=True); p.write_bytes(b'nsp')
+        runs = []
+        def extract(argv, log, **kw): runs.append(argv); Path(argv[4]).parent.mkdir(parents=True, exist_ok=True); Path(argv[4]).write_bytes(b'from the NSP')
+        nsp_fam, nup_fam = {'dlc': [(TID + 0x1001, 0, p)]}, {'dlc': [(t, None, k) for t, k in dlc.items()], 'nup': n}
+        with mock.patch.object(nsp, 'run', side_effect=extract):
+            for fam in (nsp_fam, nsp_fam, nup_fam): aoc = nsp.extract_aoc('nx', 'keys', REPO, work, app, fam, logs)
+            self.assertEqual(len(runs), 1)   # reused while the NSPs and aoc/ are unchanged
+            self.assertIn('dlcfile', romfs_image.read_index(aoc / '1.img'))
+            nsp.extract_aoc('nx', 'keys', REPO, work, app, nsp_fam, logs)
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(sorted(f.name for f in aoc.iterdir()), ['1.img'])
+        self.assertEqual((aoc / '1.img').read_bytes(), b'from the NSP')
+
+
+class Stop(Exception): pass
+
+
+class StandaloneCLI(Base):
+    def test_default_and_explicit_versions_and_missing_base(self):
+        write_nup(self.path, [(1, TID, VER, version(), META),
+                              (1, TID, VER + 1, version(main=b'newest'), b'')], update_flags=pack_nup.STANDALONE)
+        work = self.dir / 'cli'
+        cmd = [sys.executable, str(REPO / 'scripts/pack_nup.py'), str(self.path), '--work-dir', str(work)]
+        for args, ver, main in (([], VER + 1, b'newest'), (['--version', str(VER)], VER, b'code')):
+            r = subprocess.run(cmd + args, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((work / f'extract/v{ver}/ExeFS/main').read_bytes(), main)
+            self.assertIn(pack_nup.NO_BASE, r.stdout)
+        r = subprocess.run(cmd + ['--version', '0'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('no base game (version 0)', r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        self.assertFalse((work / 'extract/v0').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

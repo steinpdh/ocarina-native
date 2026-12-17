@@ -1,0 +1,31 @@
+#version 450
+// t_indq.c's kernels: kind 0 writes the group count (push constant z) at the buffer's start, as an indirect dispatch's arguments; kinds 1..4 are the dispatches
+// under test, each with shared memory of its own size (specialization constant 1, words): every invocation fills its share of it with values of its workgroup,
+// a loop whose length varies by workgroup, a barrier, then reads back words other invocations wrote; the first invocation writes the marker
+// (dispatch << 20 | workgroup), the group count it sees and how many words of its shared memory and of its private arrays it read back wrong (summed over the workgroup)
+layout(local_size_x = 32) in;
+layout(constant_id = 0) const uint KIND = 0;
+layout(constant_id = 1) const uint SN = 32;
+layout(constant_id = 2) const uint PN = 16;   // a private array indexed by values the compiler cannot know: in scratch memory, as large kernels' spills are
+layout(push_constant) uniform PC { uint id, spin, count, pad; } pc;
+layout(std430, binding = 0) buffer B { uint w[]; } b;
+const uint HDR = 64, MAXWG = 1024;
+shared uint s[SN];
+shared uint bad, pbad;
+uint val(uint g, uint i) { return (g * 2654435761u) ^ (i * 40503u) ^ (pc.id << 28); }
+void main() {
+    uint l = gl_LocalInvocationID.x, g = gl_WorkGroupID.x;
+    if (KIND == 0) { if (l == 0) { b.w[0] = pc.count; b.w[1] = 1; b.w[2] = 1; } return; }
+    if (l == 0) { bad = 0; pbad = 0; }
+    for (uint i = l; i < SN; i += 32) s[i] = val(g, i);
+    uint pv[PN]; for (uint i = 0; i < PN; i++) pv[(i * 7u + pc.spin) % PN] = val(g, i + 64u * l);
+    uint n = (pc.spin + (g * 2654435761u >> 20) % 2048u) * KIND, a = l * 0x9e3779b9u + g;
+    for (uint i = 0; i < n; i++) { a = a * 1664525u + 1013904223u + (a >> 13); pv[a % PN] ^= a * pc.pad; }   // (pad is 0: the array kept live through the loop)
+    barrier();
+    uint wrong = 0, pwrong = 0;
+    for (uint i = 0; i < PN; i++) if (pv[(i * 7u + pc.spin) % PN] != val(g, i + 64u * l)) pwrong++;
+    for (uint k = 0; k < 8; k++) { uint i = (l * 37u + k * 101u + a % 7u) % SN; if (s[i] != val(g, i)) wrong++; }
+    atomicAdd(bad, wrong); atomicAdd(pbad, pwrong);
+    barrier();
+    if (l == 0) { b.w[HDR + g] = (pc.id << 20) | g; b.w[HDR + MAXWG + g] = gl_NumWorkGroups.x; b.w[HDR + 2 * MAXWG + g] = bad; b.w[HDR + 3 * MAXWG + g] = pbad; }
+}

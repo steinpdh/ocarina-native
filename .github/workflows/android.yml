@@ -1,0 +1,105 @@
+# DroidPlay Core's own check: the Android host builds with the NDK, and the Android packing and RomFS image tests pass, on Linux and (but for the RomFS image
+# tests) on Windows, where the packing script and the desktop app run too. nxnative's workflows that need its macOS
+# runners with Xcode 27 (tests, lint-c) or its labels (issue-areas, pr-areas, triage-report) are switched off in this repository's Actions settings; their files
+# stay as nxnative has them, so merges from it do not conflict. Device tests stay manual: say what you ran on a device in the pull request (CONTRIBUTING.md).
+name: android
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NDK_VERSION: 28.2.13676358   # build_android_from_nsp.py check()'s
+  CMAKE_VERSION: 3.22.1
+  GAME: 0400486024DEC000   # Ocarina of Time: the profile the host is built for
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  host:
+    name: Android host build and packing tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Python modules the packing script imports
+        run: python -m pip install lz4 capstone fonttools zbic
+      - name: NDK and CMake
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdk" --licenses > /dev/null   # yes ends on a broken pipe once the licences are taken, which pipefail would count as a failure
+          "$sdk" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" > /dev/null
+      - name: Build the Android host (the game library, the loader and libadrenotools with its hooks)
+        run: |
+          CM="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin"
+          "$CM/cmake" -G Ninja -S dm/android -B build -DCMAKE_MAKE_PROGRAM="$CM/ninja" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DGAME="$GAME" -DPython3_EXECUTABLE="$(command -v python)"
+          "$CM/ninja" -C build dmhost_app nxloader adrenotools hook_impl main_hook
+      - name: Packing, RomFS image, shader post-pass and shader rewrite tests
+        working-directory: dm/tools/tests
+        # test_romfs_image compiles its C with `cc`, Apple's clang where nxnative runs it; Ubuntu's cc is gcc, whose -Wmisleading-indentation (an error under the
+        # test's -Werror) rejects the one-line C the test writes, so cc is clang here as well. test_spv_bind, test_spv_limits, test_spv_narrow, test_spv_wg32, test_spv_pool, test_spv_wide and test_spv_xor build
+        # dm/android/spv_bind.h, spv_limits.h, spv_narrow.h, spv_wg32.h, spv_pool.h, spv_wide.h and spv_xor.h with clang (test_wb_alias wb_alias.h) and check their results with the NDK's spirv-val; test_gmem_table builds
+        # dm/android/gmem_table.h, the raw pool table, and checks its lookups; test_ds_texels builds dm/android/ds_texels.h, the depth / stencil readback's NVN layouts (#156); test_pk_guard builds dm/android/pk_guard.h, the start-up list's marker and skip list;
+        # test_img_evict builds dm/android/img_evict.h, the image eviction rules (gfx_vk_evict.inc);
+        # test_pheavy_rule builds dm/android/pheavy_rule.h, which pipelines with a scratch block the sweep destroys (gfx_vk_pheavy.inc);
+        # test_img_spare builds dm/android/img_spare.h, which spare image memory a new image takes (gfx_vk_spare.inc);
+        # test_wb_promote builds dm/android/wb_promote.h, when a read of a draw's pending storage buffer write takes its copy on the GPU after a barrier;
+        # test_ofw builds dm/android/ofw.h, which storage buffers a draw writes in an order-free way (on modules assembled by the NDK's spirv-as), the identity their copy starts as and how it lands;
+        # test_wb_live builds dm/android/wb_live.h, which pending copies later draws write in place and when a draw needs a full barrier first;
+        # test_pool_fileback builds dm/android/pool_fileback.h, which memory pools are backed by a file and how placed ranges leave it (gfx_vk_fileback.inc);
+        # test_spv_tgspill builds dm/android/spv_tgspill.h, compute shared memory past the GPU's limit moved into a storage buffer;
+        # test_spv_harr builds dm/android/spv_harr.h, descriptor arrays longer than the replay writes shortened to what it writes;
+        # test_spv_noptr test_spv_gmcache builds dm/android/spv_noptr.h, raw global memory's physical pointers rewritten into accesses to a descriptor array, and validates each result with the NDK's shader-tools;
+        # test_spv_nophys builds dm/android/spv_nophys.h, a module's physical pointer loads and stores taken out when raw global memory is off;
+        # test_spv_fsum builds dm/android/spv_fsum.h, the translator's float atomic add loops on a fixed word summed across the subgroup first, and validates each result;
+        # test_spv_gmpage builds dm/android/spv_gmpage.h, raw global memory helpers reading the table's page map before they search (with spv_gmcache.h after it), and validates each result;
+        # test_spv_cdim builds dm/android/spv_cdim.h, whether a compute shader reads its group counts from its c0 bank (an indirect dispatch's count copy);
+        # test_spv_mesh and test_spv_meshemu (task / mesh shaders in compute form) assemble and validate with the NDK's shader-tools
+        # test_spv_tffrag builds dm/android/spv_tffrag.h, transform feedback captured in the fragment stage (the vertex shader's wrapper and the fragment shader made from the layout);
+        # test_spv_vsfrag builds dm/android/spv_vsfrag.h, a vertex shader that writes memory run as a fragment shader over points (the shader's fragment form and its pass-through vertex shader);
+        # test_spv_nostore builds dm/android/spv_nostore.h with spv_readonly.h, a vertex shader's writes taken out for its rasterized draws once its fragment form made them;
+        # test_rd_home builds dm/android/rd_home.h, the home ranges of storage buffers that draws under rasterizer discard write (gfx_vk_draw.inc rd_bind_w);
+        # test_tex_aspect builds dm/android/tex_aspect.h, which aspect of a depth-stencil image a texture slot reads (stencil mode reads the stencil);
+        # test_tbuf_rows builds dm/android/tbuf_rows.h, a buffer texture read through a 2D slot as rows of 16384 texels (the translator's slot numbers, the rows' shape and fill);
+        # test_stream_clip builds dm/android/stream_clip.h, where an indexed draw's vertex stream is looked up to among forwardable write-backs;
+        # test_android_saves runs the launcher's save import and export (dm/android/java Saves.java) on the runner's JDK over the SDK's android.jar;
+        # test_android_remove runs the launcher's Remove game (Removal.java) the same way: what goes, what stays (saves, other games), links, a removal cut short;
+        # test_spv_parallel runs the shader post-pass (spv_android.py) in several processes and checks its files and lines against one process's;
+        # test_spv_int_inputs runs the translation's second pass for vertex shaders (spv_build.py int_input_jobs) in several processes and checks it against one process;
+        # test_spv_build runs spv_build.py with a stand-in translator: its temporary folder is under WORK and removed however the run ends;
+        # test_split_targeted runs the shader split of only the files a registered profile's shader map names, and its fallback to every file;
+        # decrypts published AES-256 vectors through OpenSSL's libcrypto, which opens an Unreal pak's encrypted index on Linux;
+        # test_build_stamp checks the commit and version the host logs on its build: line (dm/android/tools/build_stamp.py), from a checkout and a release's archive
+        # test_crash_text builds dm/host/crash_text.h, the text a register points at in a crash dump, and reads it through process_vm_readv as the Android host does
+        # test_gpu_floor builds dm/android/gpu_floor.h, which KGSL contexts get the GPU clock floor (DM_VK_GPU_FLOOR) and at which level, against a stand-in for the kernel driver
+        # test_rb16 builds dm/android/rb16.h with the real format table (dm/gfx/tex/nvn_fmt_mtl.c), NVN's RGB-order 16-bit formats exchanged into Vulkan's order and back (#417)
+        # test_layer_scratch builds dm/android/layer_scratch.h, which render passes draw their colour targets in layers of one image into one-layer scratch images
+        # test_au_pace builds dm/android/au_pace.h, the AAudio output's 5 ms pacer and its ring, against a simulated phone of 20 ms data callbacks and a game that keeps three 240-frame buffers (#485)
+        # test_wb_filter builds dm/android/wb_filter.h, the write summaries that let a lookup of pending writes skip the chunks in flight it can't meet (gfx_vk.c chunk_hits, wbf_fly_clear)
+        # test_rc_pend builds dm/android/rc_pend.h, conditional rendering's pending timestamp reports (gfx_vk.c rc_note, rc_value): landed ones read memory, occlusion reports push none out
+        # test_range_index builds dm/gfx/nvn/range_index.h, the dirty tracker's ranges sorted by base for host writes (nvn_dirty.c prep_write), against the walk it replaced
+        # test_ub_stable builds dm/android/ub_stable.h, whether a game uniform buffer has gone unwritten long enough to be bound in place (gfx_vk_gmem_inplace.inc ub_inplace)
+        # test_android_hosts checks the game's host built again from the checkout before the app is packed (build_android_from_nsp.py rebuild_host)
+        # test_app_version builds dm/android/app_version.h, whether a game's host carries the app's version (the versions: line at start)
+        # test_spv_shx builds dm/android/spv_shx.h, every shuffle made ShuffleXor by the lane ^ its index, for the Qualcomm compilers that crash on the shuffle
+        run: |
+          mkdir -p "$RUNNER_TEMP/cc" && ln -sf "$(command -v clang)" "$RUNNER_TEMP/cc/cc"
+          PATH="$RUNNER_TEMP/cc:$PATH" python -m unittest -v test_android_cli test_android_saves test_android_remove test_android_shaders test_android_hosts test_device_lock test_layer_scratch test_romfs_image test_spv_harr test_spv_alpha test_spv_bind test_spv_cbsize test_spv_parallel test_spv_int_inputs test_spv_build test_split_targeted test_spv_layer test_spv_bilin test_spv_vsinit test_spv_inarr test_spv_precise test_spv_limits test_spv_narrow test_spv_pool test_spv_wide test_spv_xor test_spv_tgspill test_spv_noptr test_spv_mesh test_spv_meshemu test_spv_tffrag test_wb_alias test_gmem_table test_ds_texels test_prev_file test_pk_guard test_img_evict test_pheavy_rule test_sb_reuse test_ub_stable test_img_spare test_pool_fileback test_rec_desc test_rc_pend test_range_index test_wb_filter test_rd_home test_tex_aspect test_tbuf_rows test_stream_clip test_wb_promote test_ofw test_crash_text test_build_stamp test_gpu_floor test_rb16 test_au_pace test_spv_vsfrag test_wb_live test_spv_nostore test_spv_nophys test_spv_wg32 test_app_version test_spv_fsum test_spv_gmpage test_spv_cdim test_spv_shx

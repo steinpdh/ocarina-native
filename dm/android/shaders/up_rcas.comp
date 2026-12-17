@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// AMD FSR 1's RCAS (robust contrast-adaptive sharpening) after up_easu.comp (gfx_vk_upsq.inc, DM_VK_UPSCALER=fsr): AMD's FsrRcasF (ffx_fsr1.h, 32-bit path, no denoise),
+// written out as BananaNative's ndsr_rcas.comp does, with its two limiters' reciprocals kept finite. AMD's code takes exact reciprocals of 4 * max(ring) and of
+// 4 * min(ring) - 4, infinite where the ring is black or white; 0 * inf is NaN, which AMD's min / max drop but SPIR-V's leave undefined, and Qualcomm's driver keeps
+// (BananaNative found every black neighbourhood NaN on an Adreno 840). pc.sharp: AMD's sharpness in stops (0 the most; FsrRcasCon's exp2(-sharpness) is taken here)
+#include "up_common.h"
+const float RCAS_LIMIT = 0.25 - 1.0 / 16.0;   // FSR_RCAS_LIMIT
+const float TINY = 1.0 / 1048576.0;
+vec3 ld(ivec2 p) { return texelFetch(src, clamp(p, ivec2(0), textureSize(src, 0) - 1), 0).rgb; }   // (robustness is off: no read past the image)
+void main() {
+    uvec2 up = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(up, pc.size))) return;
+    ivec2 p = ivec2(up);
+    //    b
+    //  d e f
+    //    h
+    vec3 b = ld(p + ivec2(0, -1)), d = ld(p + ivec2(-1, 0)), e = ld(p), f = ld(p + ivec2(1, 0)), h = ld(p + ivec2(0, 1));
+    vec3 mn4 = min(min(b, d), min(f, h)), mx4 = max(max(b, d), max(f, h));
+    vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(TINY));
+    vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, vec3(-TINY));
+    vec3 lobe3 = max(-hitMin, hitMax);
+    float lobe = max(-RCAS_LIMIT, min(max(lobe3.r, max(lobe3.g, lobe3.b)), 0.0)) * exp2(-pc.sharp);
+    up_store(p, (lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0));   // (4 * lobe + 1 >= 0.25)
+}

@@ -1,0 +1,58 @@
+# The Legend of Zelda: Ocarina of Time (Switch 2, update v131072)
+# Nintendo EPD's engine (sead / agl / gsys, Phive; project Owl, the Tears of the Kingdom engine's file layout), SDK 22.2.8 built for the Switch 2 (Ounce), NVN2 (Ampere shaders); modules main + subsdk0 (movie) + sdk.
+# Packed from a NUP container (scripts/pack_nup.py). Shaders: Shader/*.Nin_Ounce_NVN2.bfsha.zs (BNSH with Ampere code).
+
+# ---- Identity ----
+title_id	0400486024DEC000
+program_id	0400486024DEC000
+
+# ---- App ----
+name	The Legend of Zelda: Ocarina of Time
+pad_layout	full
+
+# ---- Versions ----
+build	v131072	v131072	main=e0f3ccfaf50065ae4ea01eb5aeb13b1a	subsdk0=b0110087a7b339ef74588d3bd0b4dd5d	sdk=1643a838814f9c10c696f930ed681e7f
+package	v131072
+shader_versions	v131072
+
+# ---- Files ----
+modules	main subsdk0 sdk
+romfs_marker	Pack/ZsDic.pack.zs
+
+# ---- Memory ----
+# The Switch 2 leaves games 9 GB of its 12 GB (Donkey Kong Bananza's figure). The NPDM declares 48 MB of system resource, so virtual address memory is on.
+# nninitStartup asks SetHeapSize 0x18ce00000 (6.2 GB) with the 9 GB pool, as Mario Kart World. 256 MB in front + 8 GB alias region + 256 MB stack region + 8 GB heap region. A 4 GB alias region left no aligned gap for a 50 MiB address region at the Chamber of Sages transition
+# (upstream nxnative f7ae8a3a4, issue 3103: the screen stays white after the first Master Sword sequence); the reservation is address space only
+mem_reserve	0x420000000
+mem_alias	0x200000000
+mem_map_limit	on
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x3000000
+
+# ---- Shader split (shader_split.py) ----
+shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
+shader_note	Ocarina of Time shaders
+
+# ---- Frame rate ----
+# The game steps its time by a frame ratio, its base rate / its frame rate, whatever the frame took: frames longer than a vsync played in slow motion. The ratio takes the host's
+# frame step instead (MATCH_FRAME_STEP in patches.py, found by its function on any build that keeps it): 1 vsync at 60 fps, 2 when 60 does not hold, so game time = real time
+fps_target	60
+# The places of the slow-places journal (Android, gfx_vk_slow.inc): each area load reads its stage's parameters, Banc/GameBancParam/<stage>.game__banc__GameBancParam.bgyml
+# and Game/BakeSceneLayerConfig/<stage>.game__bake__SceneLayerConfig.bgyml (80 stages: Graveyard_Child, HyruleField_Adult, IceCavern, the boss rooms ...), a few seconds
+# before the load's first long frame (the graveyard from the mac1122 save, 2026-12-07)
+place_files	.game__banc__GameBancParam.bgyml .game__bake__SceneLayerConfig.bgyml
+
+# ---- Graphics ----
+# The 3D views' own size at level 0 of the dynamic resolution, docked (0.75 of 2048x1152) then handheld (0.75 of 1920x1080; README.md, Render scale): what DM_RENDER_SCALE scales and
+# DM_RENDER_ROWS counts its rows from
+render_base	1536x864 1440x810
+# No mesh_leave_out list: the forest's ground cover and tree canopies are always drawn (Fewer plants and the host's leave-out code went on 2026-12-16: nothing takes from the game as it was made; the game note keeps the list)
+# agl wraps its clears in render conditions on Donkey Kong Bananza and Splatoon Raiders; the same library here
+render_cond	on
+# As Tears of the Kingdom: the terrain's height, blend and hole maps are written by the CPU into textures after they are created. Without these keys they stay zero: holes in the ground and the wrong materials
+tex_flush_upload	on
+tex_dirty_upload	on
+# The texture IDs the game's pools number when it makes its first shader that reads them (33,280 on every run: the log's "texture pool by ID on"): the size the start-up list's
+# compile before the game makes the pool set with, which every module that reads it holds (Android, gfx_vk_pool.inc pool_init)
+vk_pool_ids	33280

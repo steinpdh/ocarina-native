@@ -1,0 +1,36 @@
+#version 450
+// DM_VK_MESH_CHECK (gfx_vk_meshemu.inc memu_check): after a part's mesh kernel ran, what its indexed draw is about to read. A thread an index of the part's launches * ipw
+// (a task-launched part's launches from its launch list, word 3; a part without a task: count workgroups): a dead corner (spv_meshemu.DEAD), an index past the part's
+// records, a corner whose vertex the kernel never wrote (its record still holds the fill the host put there before the kernel, DM_VK_MESH_CHECK=2), or its position's NaN,
+// infinity, the largest |component|, w <= 0, |w| < 1e-6, components past 1e6, and the live corners. The counts go to the part's slot of the trace ring (host-visible),
+// which the host reads back. The records: vertices in blocks (32 a block, a component's 32 words in a row, stride words a block), or (corners) a record a primitive corner,
+// word p of record r of workgroup s at (s * recw + p) * ipw + r (stride = recw * ipw)
+// (glslc --target-env=vulkan1.1 -mfmt=num -o meshcheck_comp.inc meshcheck.comp)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Arena { uint a[]; };
+layout(set = 0, binding = 1) coherent buffer Trace { uint t[]; };
+layout(push_constant) uniform P { uint vtx, idx, launch, ipw, nrec, cap, stride, slot, corners, count; } p;   // vtx, idx, launch, slot: word offsets; launch ~0u: count
+const uint DEAD = 0xFFFFFFFEu, FILL = 0x7fc0deadu;
+void one(uint i) {
+    uint v = a[p.idx + i];
+    if (v == DEAD) { atomicAdd(t[p.slot + 0u], 1u); return; }
+    if (v >= p.cap * p.nrec) { atomicAdd(t[p.slot + 1u], 1u); return; }
+    uint b, st;
+    if (p.corners != 0u) { uint s = v / p.ipw; b = p.vtx + s * p.stride + (v - s * p.ipw); st = p.ipw; }
+    else { b = p.vtx + (v >> 5u) * p.stride + (v & 31u); st = 32u; }
+    uvec4 u = uvec4(a[b], a[b + st], a[b + 2u * st], a[b + 3u * st]);
+    if (any(equal(u, uvec4(FILL)))) { atomicAdd(t[p.slot + 2u], 1u); return; }
+    vec4 q = uintBitsToFloat(u);
+    if (any(isnan(q))) { atomicAdd(t[p.slot + 3u], 1u); return; }
+    if (any(isinf(q))) { atomicAdd(t[p.slot + 4u], 1u); return; }
+    float mx = max(max(abs(q.x), abs(q.y)), max(abs(q.z), abs(q.w)));
+    atomicMax(t[p.slot + 5u], floatBitsToUint(mx));
+    if (q.w <= 0.0) atomicAdd(t[p.slot + 6u], 1u);
+    if (abs(q.w) < 1e-6) atomicAdd(t[p.slot + 7u], 1u);
+    if (mx > 1e6) atomicAdd(t[p.slot + 8u], 1u);
+    atomicAdd(t[p.slot + 9u], 1u);
+}
+void main() {
+    uint m = p.launch == 0xFFFFFFFFu ? p.count : min(a[p.launch + 3u], p.cap), n = m * p.ipw, step = gl_NumWorkGroups.x * 256u;
+    for (uint i = gl_GlobalInvocationID.x; i < n; i += step) one(i);
+}

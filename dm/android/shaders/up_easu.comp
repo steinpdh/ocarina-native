@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// AMD FSR 1's EASU (edge-adaptive spatial upsampling) in place of a game's upscaler network (gfx_vk_upsq.inc, DM_VK_UPSCALER=fsr), AMD's own code
+// (dm/third_party/fidelityfx-fsr1, 32-bit path), as BananaNative's ndsr_easu.comp runs it there. Its output goes to the RCAS pass (up_rcas.comp), which squares
+#include "up_common.h"
+#define A_GPU 1
+#define A_GLSL 1
+#include "ffx_a.h"
+#define FSR_EASU_F 1
+AF4 FsrEasuRF(AF2 p) { return textureGather(src, p, 0); }
+AF4 FsrEasuGF(AF2 p) { return textureGather(src, p, 1); }
+AF4 FsrEasuBF(AF2 p) { return textureGather(src, p, 2); }
+#include "ffx_fsr1.h"
+void main() {
+    uvec2 up = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(up, pc.size))) return;
+    AF3 c; FsrEasuF(c, up, pc.con0, pc.con1, pc.con2, pc.con3);
+    up_store(ivec2(up), c);
+}

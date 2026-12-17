@@ -1,0 +1,99 @@
+# Switches this game gets on Android (build_android_from_nsp.py puts them in the game's defaults.txt; env.txt and the settings screen still win)
+# DM_VK_RAW_GMEM: raw global memory (gfx_vk_gmem.inc, enjoyerofslop/droidplay-core#150), off unless a game turns it on, and only on Qualcomm's Adreno, Samsung's Xclipse and Arm's Mali. 2,247 of this game's
+# shaders load from addresses they read from memory, through the translator's raw pool table; without it each such load reads 0. On a OnePlus Pad 3 (Adreno 830) Link and the
+# Kokiri drew as near-black silhouettes without it and lit with it (2026-11-10). In Kokiri Forest on a Galaxy Z Fold 8 (Adreno 840) storage buffers bound in their placed pools
+# took the replay from 2.3-2.8 to about 10 fps. Its large pools are placed in 2 MiB chunks as bindings and pointers reach them and its shader-code pools are left out
+# (gfx_vk_gmem_lazy.inc), so the low-memory killer no longer ends Kokiri Forest on the Fold, under app pressure too. Not yet on a OnePlus Pad 3: 7 of 11 launches killed
+# there (README.md, Android)
+DM_VK_RAW_GMEM=1
+# DM_VK_RAW_GMEM_NOPTR=0: on a Qualcomm driver that refuses the shaders' physical pointers (the Ayn Odin 2's Adreno 740 at V@0676.32, the Adreno 730 at V@0615), raw global
+# memory can go through a descriptor array instead (gfx_vk_gmem_noptr.inc). This game stays off it. On the Odin 2 (11.5 GB of RAM) its raw-memory shaders build that way,
+# but their pipelines take 0.63 GB more of the driver's memory, and the low-memory killer ended the game about 20 s into the Kokiri Forest load in 12 of 12 launches.
+# Without the array it runs there as before, its characters dark, at 13 fps with the swap full. No picture through the array was seen. =1 in env.txt tries it, for a
+# phone with more memory. A driver that takes the pointers never uses the array, so the switch changes nothing there (2026-11-11)
+DM_VK_RAW_GMEM_NOPTR=0
+# DM_VK_UPSCALER_SQUARE=1: the game's upscaler network (agl's NDSR, one of four compute shaders by the dynamic resolution, square-root colour from a335c1db6270c355 in,
+# its 1440x810 scene to 1920x1080 out) is replaced by a bilinear scale and a signed square (gfx_vk_upsq.inc). The network itself draws right since its input is written
+# (#193) and its warp operations fit 64-lane subgroups (#189), but on the OnePlus Pad 3's Adreno 830 it is 21 of a frame's 45 ms of GPU work, and replacing it takes
+# Kokiri Forest from 10.4 to 15.8 fps (raw global memory on), over half of the game's 30. No network detail is added. =0 in env.txt runs the network
+# Since 2026-11-29 the network runs by default (the launcher's Upscaler, Game's own): with its HMMA helper lowered (dm/android/tools/spv_hmma.py, BananaNative's
+# hmma_lds) fa3033d05c0a41d6 takes 7.0 ms a frame on the Odin 3 with Qualcomm's driver (25.6 before), 11.2 on Turnip; the picture is the game's own.
+# DM_VK_UPSCALER (2026-12-01): game, bicubic, sgsr (Snapdragon GSR 1) or fsr (AMD FSR 1) in the network's place, the launcher's Upscaler; Back in the
+# game slides in the in-game menu, which switches between them as the game runs (gfx_vk_upsq.inc). DM_VK_UPSCALER_SQUARE=1, the old switch, is bicubic now
+DM_VK_UPSCALER=game
+# DM_VK_POOL_FILEBACK=auto: on a phone under 14 GiB of RAM, this game's texture pools (2.9 GB: 2,432, 232, 202 and 88 MiB) are backed by a file, so what it keeps
+# there is a clean page the kernel drops and reads back instead of compressed swap (gfx_vk_fileback.inc). On the 11.3 GB Galaxy Z Fold 8 in Saria's scene: lmkd killed the
+# game in 1 run of 2 without it and in 0 of 2 with it, PSS peak 9.8 -> 7.7 GB, swap 5.2 -> 3.2 GB, the device's lowest MemAvailable 0.5-0.8 -> 1.9 GB, 15.0-15.3 -> 15.6-16.8 fps.
+# It writes about 1.1 GB to flash at each area load and about 0.7 GB an hour in play. On the 16 GB Pixel 9 Pro XL, which never swapped, it only cost frame rate (9.0 -> 6.3 fps),
+# hence auto (2026-11-11, q207). On Qualcomm's Adreno auto goes up to 16 GiB (2026-12-08): the 16 GB Ayn Odin 3 Portal (14.8 GiB) filled its 6 GB of swap 28 minutes into play
+# and lmkd ended the game at Castle Town's load; on the second Odin 3 in Hyrule Field the device's lowest MemAvailable went 2.6-2.7 -> 4.9 GB with it, 30.2 fps and
+# 14.2-14.4 W either way, about 2.5 GB written to flash at the start
+DM_VK_POOL_FILEBACK=auto
+# DM_VK_RECORDER=1: the replay's vkCmd* calls, descriptor set writes and submissions on a thread of their own (gfx_vk_rec.inc), as Breath of the Wild has them. Kokiri
+# Forest is about 2,100 draws a frame. There on an Ayn Odin 2 (Adreno 740; one run each, 2026-11-11): the replay thread 18.8 ms of CPU a frame instead of 30.2, the same
+# picture, 6.2 GB either way, and 14.9 fps instead of 14.5, as its GPU is busy 50 ms a frame either way. The recorder thread's work is new: the whole process 120 ms of
+# CPU a frame instead of 106. On a OnePlus Pad 3 (Adreno 830), the recorder together with the growing report address set (#182) and its descriptor writes (#301), against
+# main before them: the replay 14 ms instead of 34 and the GPU 21.4 ms instead of 34.9, its clock at 1,100 MHz, but 19.9 fps as before while the frame step holds
+# 3 vsyncs; with 2 held by hand (DM_FPS_TARGET=30 DM_FPS_HOLD=off), 27.5 fps. On a Galaxy S25 Edge the same three gave 19.0 fps instead of 17.6: its GPU clock stays
+# low (41 ms a frame). =0 in env.txt makes the calls on the replay thread
+DM_VK_RECORDER=1
+# DM_VK_OCCLUSION=0: no occlusion queries (gfx_vk.c occl_mode): the game draws what its samples-passed conditions would have culled. It resets its counter before every one of
+# about 530 reports a frame, each a query on a binned 1440x810 pass. On a OnePlus Pad 3 (Adreno 830 at 1,100 MHz) in Kokiri Forest the queries themselves cost 5.25 ms of a
+# 21.3 ms frame and the culling they buy is worth 3.5 ms (2,100 instead of 2,420 draws), so without them the GPU takes 19.6 ms a frame; a query without the precise count costs
+# the same as one with it there. The picture is the same: the draws added are the ones the game's own tests had found hidden. =precise in env.txt brings the queries back
+DM_VK_OCCLUSION=0
+# DM_VK_IND_FWD=1: an indirect dispatch whose arguments a dispatch before it wrote runs as vkCmdDispatchIndirect on the GPU's copy of them, its group counts copied into its c0
+# bank on the GPU, instead of the replay submitting the chunk and waiting for the whole ring to complete so it can read the counts (gfx_vk_draw.inc vk_dispatch). This game's
+# culling makes about 1.4 such dispatches a frame; each drain took the replay thread 7-10 ms a frame on a Galaxy Z Fold 8 and a Galaxy S25 Edge in Kokiri Forest, the GPU idle
+# meanwhile. With the frame step's hold 2 forced on the S25: 27.7 -> 29.4 fps, the GPU at 832 MHz for 99 % of the time. Off for other games until a sweep has run it (2026-11-12)
+DM_VK_IND_FWD=1
+# DM_VK_UP_RANGE=1: a texture upload waits only for the GPU's pending writes over the bytes it reads (gfx_vk.c up_view), not for every pending write-back and copy
+# (cpu_view). Off for other games: Breath of the Wild's tall grass collapsed in single frames with it, DM_VK_WB_ABSORB and DM_VK_LINWB_SNAP on together, which of the
+# three is not known. This game has no sparse textures and none of its uploads read bytes a pending write covers (2,846-2,948 uploads in Castle Town's camera route,
+# every one "waited for nothing"; 70-76 waited about 960 ms in all without it). Set 2026-12-09 at the Portal's clock limits (33.69 / 33.68 fps against 33.65 / 33.27 in
+# Hyrule Field, 30.81 against 30.10 at the castle, the same pictures), it reached the Odin 3s only on 2026-12-11 (the host carrying the profile's switches), when four
+# pairs on the second Odin 3 went the other way (-0.56 +- 0.38 fps, an older build); dropped then, it is back since 2026-12-12: Castle Town's camera route in the player's
+# settings, three pairs on each Odin 3 in turn, the Portal (the network on the GPU) 28.41 / 26.99 / 26.85 fps against 26.61 / 26.68 / 26.25 (+0.9 paired), the second
+# Odin 3 (NPU on) 29.16 / 30.47 / 29.87 against 27.92 / 28.87 / 28.46 (+1.4), frames over 50 ms 6-50 against 59-65 and 8-14 against 22-44, upload time over the route
+# 70-130 ms against 540-626. =0 in env.txt waits for everything
+DM_VK_UP_RANGE=1
+# DM_FPS_UNLOCK=1: the unlocked frame rate (patches.py frame_step, loader.c): the game steps by the time each frame took and frames are shown as they are ready.
+# On the Odin 3, Turnip Gen8 V39, the warm save scene: 25.8 fps against 20.0 in whole vsyncs (GPU 36-38 ms a frame, 2026-11-29); the intro movie plays at its speed
+DM_FPS_UNLOCK=1
+# DM_FPS_CAP=30: the launcher's Frame rate starts at 30 fps, every frame shown for the same time (Unlocked, the default before, shows each frame as it is ready, at a
+# rate that changes with the place). A new player's default since 2026-12-16. A screen whose refresh 30 does not divide starts at
+# the nearest rate it lists (Launcher.nearest: 24 at 144 Hz). Unlocked and the other rates stay choices, in the launcher and the in-game menu
+DM_FPS_CAP=30
+# DM_VK_GPU_FLOOR=0: Keep the GPU clock up starts off, the GPU's clock left to its governor (gfx_vk_floor.inc). On before, as Switch emulators hold the Adreno's clock up:
+# the governor sized the clock to a busy share the replay never shows (the Portal's GPU at 832-900 MHz, 77-88 % busy; held, 34.8 ms of GPU time a frame instead of
+# 37.5, 2026-11-29). Off for a new player's defaults with the 30 fps cap above (2026-12-16); the setting says what it costs
+DM_VK_GPU_FLOOR=0
+# DM_FAST_CORES=1: Fast CPU cores for rendering starts on: the replay and the recorder threads on the phone's fastest cores (plat_android.c), where its CPUs are not all
+# as fast (Launcher.fastCores). About 4.6 % more frames for about 19 % more power on the Odin 3 (2026-12-03; Lake Hylia 28.5 -> 29.8 fps), so off by default until it
+# went on for a new player's defaults (2026-12-16)
+DM_FAST_CORES=1
+# DM_SHADOW_TIER=1: the sun's shadow maps in handheld mode at console mode's 1600 px a side instead of the game's own 1000 (patches.py shadow_tier, loader.c; the launcher's
+# Shadow quality, Medium). The handheld maps left shadows jagged and shimmering, far away most of all (2026-12-08). On the second Odin 3 (Adreno 830, a warm pipeline
+# cache, runs alternating): Hyrule Field GPU p50 26.05 and 26.05 ms against 26.07 and 26.12, Kokiri Forest 22.27 and 22.30 against 22.21 and 22.25, 30.18 fps, the same power
+# and the same memory (the maps come from the game's own render target pool) either way. =0 the game's own handheld maps; =2 3072 px: on the Portal the
+# same GPU time in the field, 0.5 ms more at the castle and Kokiri Forest's slowest frames 1.3 ms slower (2026-12-09, the game note)
+DM_SHADOW_TIER=1
+# DM_OPMODE=0: handheld, the game's 1920x1080 output, the Odin 3's own screen rows; the launcher has no console-mode row for this game (2026-12-01: the
+# output is the screen's 1080 rows and the 3D size a share of them). Console mode drew 2048x1152 into a 2560x1440 frame buffer that the app then shrank to the screen
+DM_OPMODE=0
+# DM_RENDER_SIZES: the launcher's 3D resolution choices, largest first, each with the DM_RENDER_SCALE that picks it (its rows over the 810 of the game's own size, which 1.0 marks:
+# Original, the default). Below it two of the game's own eight handheld levels (the level's ResolutionReduceScale over level 0's 0.75), 720 and 540 rows; above it one of the
+# sizes its upscaler takes up to the output's (game note, Render scale), 960 rows, which the launcher lists only for a rewrite with the view-size stubs (RENDER_SCALE 2 in its
+# fixups table). Four sizes since 2026-12-14 (the other levels, 768, 672, 630, 576 and 480 rows, and 900 above, were too many to pick from); a choice
+# kept from before reads as the nearest size listed (Launcher.nearest: 768 as 810, 672 and 630 as 720, 576 and 480 as 540, 900 and 1080 as 960). Not 1920x1080: from
+# 1,054 rows the plants' emulated mesh draws leave slivers in long passes on the Odin 3, so the list ends
+# at 960 rows, where none were seen. DM_RENDER_ROWS in env.txt still draws any size, for tests.
+# The launcher sets DM_RENDER_ROWS to the chosen size's rows; DM_OUTPUT_HEIGHT their output's rows, for the share each label shows (810 of 1080: 75 %)
+DM_RENDER_SIZES=1707x960:1.18519,1440x810:1.0,1280x720:0.88889,960x540:0.66667
+# DM_RENDER_LEVELS: the game's own eight handheld levels in rows, largest first, which the 3D resolution's Dynamic walks (DM_RENDER_ROWS=dynamic; listed after the sizes
+# above, the launcher's and the in-game menu's last choice: Launcher.withDynamic). Its own load rule asks for a GPU frame under 18 ms (108 % of a 1/60 s frame), which a
+# phone's GPU never meets here, so it would sit at 480 rows; the host's rule (dm/gfx/nvn/dyn_rows.h, hle_nvn.c dyn_tick) picks the level instead, from the GPU's time a
+# frame at its top clock against the frame rate chosen (30 fps's while Unlocked). The NPU takes every level (each of its networks one graph a size: the game note, NPU)
+DM_RENDER_LEVELS=810,768,720,672,630,576,540,480
+DM_OUTPUT_HEIGHT=1080
+DM_ANTIALIAS=game

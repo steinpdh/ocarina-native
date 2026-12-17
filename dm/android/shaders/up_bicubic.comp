@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Bicubic (Catmull-Rom, Keys' a = -0.5) in place of a game's upscaler network (gfx_vk_upsq.inc, DM_VK_UPSCALER=bicubic): the 4x4 texels around each output pixel's
+// centre, weighted exactly, in 9 bilinear samples. The middle two weights of each axis are positive, so one bilinear sample placed between their texels takes both
+// (texel 1 + w2 / (w1 + w2)); the outer two are taken alone. Sharper than a bilinear scale, with a slight ring at hard edges
+#include "up_common.h"
+void main() {
+    uvec2 up = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(up, pc.size))) return;
+    vec2 ts = vec2(textureSize(src, 0)), its = 1.0 / ts;
+    vec2 sp = (vec2(up) + 0.5) / vec2(pc.size) * ts;    // the output pixel's centre in input texels
+    vec2 t1 = floor(sp - 0.5) + 0.5, f = sp - t1;        // the centre of the texel up-left of it, and the distance past it (0 to 1)
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 a = (t1 - 1.0) * its, m = (t1 + w2 / w12) * its, b = (t1 + 2.0) * its;
+    vec3 c = (textureLod(src, vec2(a.x, a.y), 0.0).rgb * w0.x + textureLod(src, vec2(m.x, a.y), 0.0).rgb * w12.x + textureLod(src, vec2(b.x, a.y), 0.0).rgb * w3.x) * w0.y
+           + (textureLod(src, vec2(a.x, m.y), 0.0).rgb * w0.x + textureLod(src, vec2(m.x, m.y), 0.0).rgb * w12.x + textureLod(src, vec2(b.x, m.y), 0.0).rgb * w3.x) * w12.y
+           + (textureLod(src, vec2(a.x, b.y), 0.0).rgb * w0.x + textureLod(src, vec2(m.x, b.y), 0.0).rgb * w12.x + textureLod(src, vec2(b.x, b.y), 0.0).rgb * w3.x) * w3.y;
+    up_store(ivec2(up), c);
+}

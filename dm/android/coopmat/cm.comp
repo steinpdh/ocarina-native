@@ -1,0 +1,26 @@
+#version 450
+// The driver experiment's cooperative-matrix check (gfx_vk_coopmat.inc): X = X * P + C, ITER times, per workgroup, on 16-bit floats, with VK_KHR_cooperative_matrix.
+// X is M x K, P is K x K, C is M x K; each workgroup has its own X and C (group g: elements from g*M*K), P is shared.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int M = 16;
+layout(constant_id = 2) const int K = 16;
+layout(constant_id = 3) const int ITER = 16;
+layout(set = 0, binding = 0) buffer BX { float16_t x[]; };
+layout(set = 0, binding = 1) readonly buffer BP { float16_t p[]; };
+layout(set = 0, binding = 2) readonly buffer BC { float16_t c[]; };
+void main() {
+    uint base = gl_WorkGroupID.x * uint(M * K);
+    coopmat<float16_t, SCOPE, K, K, gl_MatrixUseB> mp;
+    coopmat<float16_t, SCOPE, M, K, gl_MatrixUseAccumulator> mc;
+    coopMatLoad(mp, p, 0, K, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(mc, c, base, K, gl_CooperativeMatrixLayoutRowMajor);
+    for (int i = 0; i < ITER; i++) {
+        coopmat<float16_t, SCOPE, M, K, gl_MatrixUseA> ma;
+        coopMatLoad(ma, x, base, K, gl_CooperativeMatrixLayoutRowMajor);
+        coopmat<float16_t, SCOPE, M, K, gl_MatrixUseAccumulator> mr = coopMatMulAdd(ma, mp, mc);
+        coopMatStore(mr, x, base, K, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

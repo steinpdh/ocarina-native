@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's icon: the ocarina (mipmap-*/ic_launcher_fg.png, inside the 72 dp middle that a launcher's mask keeps) on cream, and its one-colour form for themed
+     icons and the status bar (ic_launcher_mono.png: the outline and the holes cut out). The launcher shows the same ocarina in a game's cover frame when the game
+     has no icon of its own (Launcher.java ocarina) -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bg"/>
+    <foreground android:drawable="@mipmap/ic_launcher_fg"/>
+    <monochrome android:drawable="@mipmap/ic_launcher_mono"/>
+</adaptive-icon>

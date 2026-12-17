@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// FXAA on the picture the game's upscaler step leaves, before the game draws its HUD on it (gfx_vk_upsq.inc, DM_ANTIALIAS=fxaa: "Original + FXAA", the game's own
+// anti-aliasing kept and this after it). Timothy Lottes's fast approximate anti-aliasing (NVIDIA), the short form the Mac build draws (dm/gfx/msl/scale.metal fs_fxaa): the
+// lumas of the four corners and the centre say whether an edge passes and along which direction; two blends along it, the wider one kept only while its luma stays inside
+// what the five span. Output of the input's size. pc.flags bit 1: the input is linear colour (the game's own network wrote it), each tap read through its square root, so
+// the filter weighs perceptual values as it does on the other upscalers' square-root pictures; bit 0 (up_common.h) squares the result
+#include "up_common.h"
+vec3 enc(vec3 c) { return (pc.flags & 2u) != 0u ? sqrt(max(c, vec3(0.0))) : c; }
+vec3 lin(vec2 st, vec2 isz) { return enc(textureLod(src, clamp(st, vec2(0.5), isz - 0.5) / isz, 0.0).rgb); }   // the bilinear value at a position in texels, inside the picture
+void main() {
+    uvec2 up = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(up, pc.size))) return;
+    vec2 isz = vec2(textureSize(src, 0)), st = vec2(up) + 0.5;
+    const vec3 L = vec3(0.299, 0.587, 0.114);
+    vec3 m = lin(st, isz);
+    float nw = dot(lin(st + vec2(-1, -1), isz), L), ne = dot(lin(st + vec2(1, -1), isz), L), sw = dot(lin(st + vec2(-1, 1), isz), L), se = dot(lin(st + vec2(1, 1), isz), L), lm = dot(m, L);
+    float lo = min(lm, min(min(nw, ne), min(sw, se))), hi = max(lm, max(max(nw, ne), max(sw, se)));
+    if (hi - lo < max(0.0312, hi * 0.125)) { up_store(ivec2(up), m); return; }   // no edge worth the blur
+    vec2 dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+    float reduce = max((nw + ne + sw + se) * (0.25 / 8.0), 1.0 / 128.0);
+    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0));
+    vec3 a = 0.5 * (lin(st + dir * (1.0 / 3.0 - 0.5), isz) + lin(st + dir * (2.0 / 3.0 - 0.5), isz));
+    vec3 b = a * 0.5 + 0.25 * (lin(st + dir * -0.5, isz) + lin(st + dir * 0.5, isz));
+    float lb = dot(b, L);
+    up_store(ivec2(up), lb < lo || lb > hi ? a : b);
+}

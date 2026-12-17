@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ocarina Native (grown from DroidPlay Core's launcher app; build_apk.py gives it its package, dev.ocarinanative, and its classes keep nxnative's names): a launcher of the games on the phone and a GameActivity that runs one. lib/arm64-v8a/ holds a host per game, libdmhost_<title ID>.so
+     (dm/android/front_android.c), and libnxloader.so (dm/android/loader.c), which starts the one the launcher picked; the launcher, the touch controls and the text box
+     are in classes.dex (dm/android/java) -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.nxnative.android" android:versionCode="1" android:versionName="0.1">
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
+    <uses-feature android:glEsVersion="0x00030000"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- LauncherNpu.java: the NPU runtime (ONNX Runtime and Qualcomm's AI runtime, which the app may not carry) downloaded from Maven Central when the player asks for it; nothing else -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- GameKeepAlive: a foreground service in the game's process, so a suspended game is not the first the low-memory killer ends -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <application android:label="Ocarina Native" android:hasCode="true" android:extractNativeLibs="true"
+        android:appCategory="game" android:isGame="true" android:resizeableActivity="false">
+        <!-- simpleperf from adb shell (CPU profiles of the replay on the phone); no cost at run time -->
+        <profileable android:shell="true"/>
+        <!-- the NPU's runtime (npu_rt.c): QNN's HTP stub reaches the compute DSP through the vendor's FastRPC library, a public vendor library an app sees only when it
+             asks for it (Android 12+; without it dlopen said "libcdsprpc.so not found ... in namespace clns-7" on an Odin 3). Not required: a phone without it runs the GPU path -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+        <!-- the game, in a process of its own: a host is loaded once per process, so every launch (another game too) is a fresh one -->
+        <!-- in a task of its own (taskAffinity): Launcher.endGame removes it whole, so the next game starts from its own intent, not the record of the one closed -->
+        <activity android:name="org.nxnative.android.GameActivity" android:exported="false" android:launchMode="singleTask" android:process=":game" android:taskAffinity="org.nxnative.android.game"
+            android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density">
+            <meta-data android:name="android.app.lib_name" android:value="nxloader"/>
+        </activity>
+        <!-- GameKeepAlive.java: keeps the game's process ranked perceptible while it is in the background; it does no work and ends with the process. stopWithTask: a game
+             swiped out of Recents stops it at once, so Android has no started service to bring back in an empty process -->
+        <service android:name="org.nxnative.android.GameKeepAlive" android:exported="false" android:process=":game" android:foregroundServiceType="specialUse"
+            android:stopWithTask="true">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a suspended game's memory so the player can return to it"/>
+        </service>
+        <!-- PackService.java: the Prepare of the game from the player's .nup (LauncherPrepare.java), Python embedded in a process of its own (Python starts once a process,
+             and the process ends with the run or when the player pauses it). In the foreground, as it runs for tens of minutes while the phone may be used -->
+        <service android:name="org.nxnative.android.PackService" android:exported="false" android:process=":pack" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Prepares the player's game from their own copy of it, which takes tens of minutes"/>
+        </service>
+        <!-- the launcher (dm/android/java Launcher.java): the app's entry, the games on the phone, then a game's settings; Play starts GameActivity -->
+        <activity android:name="org.nxnative.android.Launcher" android:exported="true"
+            android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

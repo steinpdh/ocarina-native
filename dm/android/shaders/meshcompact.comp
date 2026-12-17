@@ -1,0 +1,68 @@
+#version 450
+// The mesh emulation's index list compacted (gfx_vk_meshemu.inc memu_compact): after a part's mesh kernel ran, each launch's block of ipw indices holds its live corners
+// first and DEAD (spv_meshemu.DEAD) from the shader's primitive count on, every block to its end (spv_meshemu.compute: a primitive past the count has every corner DEAD).
+// Three dispatches over the part's m launches (hdr: the launch list header's word offset, its word 3 m; ~0u: a part without a task, m = n), words from cnt:
+//   mode 0, a thread a launch (ceil(cap / 256) workgroups, those past m return): the launch's live corners, its block's first DEAD corner by a binary search (the live
+//          corners being the block's start), to cnt[64 + launch]
+//   mode 1, one workgroup: the counts summed in order, 256 at a time, each replaced by its launch's place in the sum; cnt[0..4] = the indexed draw's arguments {corners, 1,
+//          0, 0, 0}, cnt[5..7] = mode 2's dispatch {ceil(m / 4), 1, 1}
+//   mode 2, 64 threads a launch (four in a workgroup, dispatched from cnt[5]): the launch's live corners copied to dst from its place
+// So the indexed draw reads the live primitives alone, in the order the mesh kernel wrote them, where it read every block whole: Ocarina of Time's foliage parts are 87 %
+// DEAD corners. Two dispatches instead (the default; modes 0 to 2 with DM_VK_MESH_COMPACT=3), for a part of at most 56 * 256 launches:
+//   mode 3, a thread a launch as mode 0: the launch's live corners, summed in its workgroup of 256 (an exclusive scan): cnt[64 + launch] its place within its workgroup's
+//          corners, cnt[8 + workgroup] the workgroup's total; workgroup 0 writes the draw's arguments with no corners and mode 4's dispatch {ceil(m / 4), 1, 1}
+//   mode 4, as mode 2, each launch's place its workgroup's offset (the totals of the workgroups before it) and its place within; workgroup 0 writes the draw's corners
+// (glslc --target-env=vulkan1.1 -mfmt=num -o meshcompact_comp.inc meshcompact.comp)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) buffer Arena { uint a[]; };
+layout(push_constant) uniform P { uint mode, hdr, n, ipw, verts, src, dst, cnt, cap; } p;
+const uint DEAD = 0xFFFFFFFEu, N = 256u, CNT = 64u;
+shared uint sum[N];
+uint launches() { return p.hdr != 0xFFFFFFFFu ? min(a[p.hdr + 3u], p.cap) : p.n; }
+void main() {
+    uint lid = gl_LocalInvocationIndex, m = launches();
+    if (p.mode == 0u) {
+        uint l = gl_GlobalInvocationID.x; if (l >= m) return;
+        uint base = p.src + l * p.ipw, lo = 0u, hi = p.ipw;   // a[base + i] is live for i < lo; DEAD at hi (or hi = ipw)
+        while (lo < hi) { uint mid = (lo + hi) >> 1u; if (a[base + mid] == DEAD) hi = mid; else lo = mid + 1u; }
+        a[p.cnt + CNT + l] = lo - lo % p.verts;   // (whole primitives)
+    } else if (p.mode == 1u) {
+        uint total = 0u;
+        for (uint l0 = 0u; l0 < m; l0 += N) {
+            uint l = l0 + lid, live = l < m ? a[p.cnt + CNT + l] : 0u;
+            sum[lid] = live; barrier();
+            for (uint s = 1u; s < N; s <<= 1u) { uint v = lid >= s ? sum[lid - s] : 0u; barrier(); sum[lid] += v; barrier(); }   // inclusive scan
+            if (l < m) a[p.cnt + CNT + l] = total + sum[lid] - live;
+            total += sum[N - 1u]; barrier();
+        }
+        if (lid == 0u) { a[p.cnt] = total; a[p.cnt + 1u] = 1u; a[p.cnt + 2u] = 0u; a[p.cnt + 3u] = 0u; a[p.cnt + 4u] = 0u;
+                         a[p.cnt + 5u] = (m + 3u) / 4u; a[p.cnt + 6u] = 1u; a[p.cnt + 7u] = 1u; }
+    } else if (p.mode == 2u) {
+        uint l = gl_WorkGroupID.x * 4u + (lid >> 6u); if (l >= m) return;
+        uint base = p.src + l * p.ipw, at = a[p.cnt + CNT + l], end = l + 1u < m ? a[p.cnt + CNT + l + 1u] : a[p.cnt];
+        for (uint k = lid & 63u; at + k < end; k += 64u) a[p.dst + at + k] = a[base + k];
+    } else if (p.mode == 3u) {
+        uint g = gl_WorkGroupID.x;
+        if (g == 0u && lid == 0u) { a[p.cnt] = 0u; a[p.cnt + 1u] = 1u; a[p.cnt + 2u] = 0u; a[p.cnt + 3u] = 0u; a[p.cnt + 4u] = 0u;
+                                    a[p.cnt + 5u] = (m + 3u) / 4u; a[p.cnt + 6u] = 1u; a[p.cnt + 7u] = 1u; }
+        if (g * N >= m) return;   // (the whole workgroup: none of its barriers is reached)
+        uint l = g * N + lid, live = 0u;
+        if (l < m) {
+            uint base = p.src + l * p.ipw, lo = 0u, hi = p.ipw;
+            while (lo < hi) { uint mid = (lo + hi) >> 1u; if (a[base + mid] == DEAD) hi = mid; else lo = mid + 1u; }
+            live = lo - lo % p.verts;
+        }
+        sum[lid] = live; barrier();
+        for (uint s = 1u; s < N; s <<= 1u) { uint v = lid >= s ? sum[lid - s] : 0u; barrier(); sum[lid] += v; barrier(); }   // inclusive scan
+        if (l < m) a[p.cnt + CNT + l] = sum[lid] - live;
+        if (lid == N - 1u) a[p.cnt + 8u + g] = sum[lid];
+    } else {   // mode 4
+        uint l = gl_WorkGroupID.x * 4u + (lid >> 6u);
+        if (gl_WorkGroupID.x == 0u && lid == 0u) { uint t = 0u; for (uint q = 0u; q * N < m; q++) t += a[p.cnt + 8u + q]; a[p.cnt] = t; }
+        if (l >= m) return;
+        uint g = l / N, off = 0u; for (uint q = 0u; q < g; q++) off += a[p.cnt + 8u + q];
+        uint base = p.src + l * p.ipw, at = off + a[p.cnt + CNT + l],
+             end = off + (l + 1u < m && (l + 1u) % N != 0u ? a[p.cnt + CNT + l + 1u] : a[p.cnt + 8u + g]);
+        for (uint k = lid & 63u; at + k < end; k += 64u) a[p.dst + at + k] = a[base + k];
+    }
+}

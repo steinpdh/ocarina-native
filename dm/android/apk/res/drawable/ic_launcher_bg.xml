@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The adaptive icon's background: the launcher's cream (Launcher.java CREAM), behind the ocarina's black outline -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FFFDF3DC"/>
+</shape>

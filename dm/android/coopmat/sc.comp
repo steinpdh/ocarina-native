@@ -1,0 +1,25 @@
+#version 450
+// The same sum without cooperative matrices, for the comparison: each invocation owns one row of its workgroup's X (local size M), a plain loop over K.
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int M = 16;
+layout(constant_id = 2) const int K = 16;
+layout(constant_id = 3) const int ITER = 16;
+layout(set = 0, binding = 0) buffer BX { float16_t x[]; };
+layout(set = 0, binding = 1) readonly buffer BP { float16_t p[]; };
+layout(set = 0, binding = 2) readonly buffer BC { float16_t c[]; };
+void main() {
+    uint row = gl_LocalInvocationID.x;
+    if (row >= uint(M)) return;
+    uint base = gl_WorkGroupID.x * uint(M * K) + row * uint(K);
+    FT r[K_MAX], o[K_MAX];
+    for (int i = 0; i < ITER; i++) {
+        for (int k = 0; k < K; k++) r[k] = FT(x[base + k]);
+        for (int j = 0; j < K; j++) {
+            FT s = FT(c[base + j]);
+            for (int k = 0; k < K; k++) s += r[k] * FT(p[k * K + j]);
+            o[j] = s;
+        }
+        for (int j = 0; j < K; j++) x[base + j] = float16_t(o[j]);
+    }
+}

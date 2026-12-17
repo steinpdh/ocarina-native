@@ -1,0 +1,59 @@
+<!-- dmsh_xlate for the phone: the Mac translator's Program.cs, unchanged, compiled with .NET NativeAOT for linux-bionic-arm64, so the app translates the player's shaders itself.
+     It embeds the same src0 and src1 as dmsh_xlate.csproj, so -source-sha prints the Mac translator's digest. Its output is checked against the Mac translator's, shader by shader
+     (dm/android/ondevice/xlate_compare.py). It is not one of DMSH_CHAIN's files: its source is Program.cs, which is.
+     Built on the Mac by build_xlate.sh (the NDK's clang links the NativeAOT output for bionic): an executable for adb tests, and the library the app calls (NativeLib=Shared,
+     Entry.cs), also for the Mac (-r osx-arm64) to test that form there. Its own files: Sha256.cs (.NET's SHA-256 needs OpenSSL, which Android doesn't have), Entry.cs. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>dmsh_xlate</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">linux-bionic-arm64</RuntimeIdentifier>
+    <!-- the SDK calls a bionic build from macOS cross-OS and refuses it unless told; the NDK's clang does the link -->
+    <DisableUnsupportedError Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">true</DisableUnsupportedError>
+    <PublishAotUsingRuntimePack Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">true</PublishAotUsingRuntimePack>
+    <!-- Android has no ICU -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <!-- Program.cs's JsonArray.Add(int) (a 1D fetch's slot list) binds to JsonArray.Add<T>, which looks its type up through the reflection resolver; NativeAOT turns that off by default -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- The garbage collector sizes its youngest generation from the CPU's cache size, which Android doesn't report to it. Background collection off, and a fixed
+         16 MB youngest generation (GCgen0size below; -p:OcnGen0=default leaves it out). Asterwake found its phone translator 2.5-2.9x slower without them;
+         not measured here yet (dm/android/ondevice/README.md) -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- The library form translates on several threads of one process (xlate_lib.py): with one heap they stopped each other at every collection (the Mac: 8 threads
+         9.6 s for 2,041 shaders, at 171 % CPU). A heap a core (server collection): 5.3 s, faster than 8 programs (6.3 s), the same output -->
+    <ServerGarbageCollection Condition="'$(NativeLib)' == 'Shared'">true</ServerGarbageCollection>
+    <!-- CS0436: Sha256.cs's System.Security.Cryptography.SHA256 replaces the framework's on purpose -->
+    <NoWarn>$(NoWarn);CS0436</NoWarn>
+    <!-- no build-machine paths in the binary -->
+    <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../../'))=/_/</PathMap>
+    <Deterministic>true</Deterministic>
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RyuSrc Condition="'$(RyuSrc)' == ''">$(MSBuildThisFileDirectory)../../../third_party/ryujinx</RyuSrc>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OcnGen0)' != 'default'">
+    <IlcArg Include="--runtimeopt:GCgen0size=1000000" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../../gfx/tools/dmsh_xlate/Program.cs" />
+    <Compile Include="Sha256.cs" />
+    <Compile Include="Entry.cs" />
+    <EmbeddedResource Include="../../../gfx/tools/dmsh_xlate/Program.cs" LogicalName="src0" />
+    <EmbeddedResource Include="../../../gfx/tools/dmsh_xlate/dmsh_xlate.csproj" LogicalName="src1" />
+  </ItemGroup>
+  <!-- The library's own name: without a SONAME the linker names the library's version definition after the output file's full path, the builder's folders -->
+  <ItemGroup Condition="'$(NativeLib)' == 'Shared' and '$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
+    <LinkerArg Include="-Wl,-soname,libdmsh_xlate.so" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RyuSrc)/src/Ryujinx.Graphics.Shader/Ryujinx.Graphics.Shader.csproj" />
+    <ProjectReference Include="$(RyuSrc)/src/Ryujinx.Common/Ryujinx.Common.csproj" />
+  </ItemGroup>
+</Project>
