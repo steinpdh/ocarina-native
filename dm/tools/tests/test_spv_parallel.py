@@ -87,6 +87,8 @@ class Parallel(unittest.TestCase):
         self.assertEqual(files, sorted(p.name for p in d3.iterdir()))
         for f in files: self.assertEqual((d1 / f).read_bytes(), (d3 / f).read_bytes(), f)
         self.assertEqual(one.stdout, many.stdout)   # the [RED] lines in key order, and the same summary
+        other = [ln for ln in many.stdout.splitlines() if ln.startswith('[RED]') and 'no position output found' not in ln]
+        self.assertEqual(other, [])   # no other line: a spirv-opt that fails or is missing gives one for every shader
         red = [ln.split(':')[0][6:] for ln in many.stdout.splitlines() if ln.startswith('[RED]')]
         self.assertEqual(len(red), len(range(3, n, len(self.kinds))))   # the shaders without a position output
         self.assertEqual(red, sorted(red))

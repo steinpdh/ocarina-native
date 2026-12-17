@@ -39,17 +39,33 @@ OPT_VS = ['--eliminate-local-single-block', '--eliminate-local-single-store', '-
           '--simplify-instructions', '--eliminate-dead-code-aggressive', '--preserve-bindings', '--preserve-interface']
 OPT_STAGES = {'vs', 'ps', 'gs', 'tc', 'te'}
 
+def ndk_version(path):   # an NDK folder's name as numbers, for the newest of several (28.2.13676358 after 9.x)
+    return [int(x) if x.isdigit() else -1 for x in os.path.basename(path.rstrip(os.sep)).split('.')]
+
+def spirv_tools(name, var):   # the candidates in turn: $<var>, <name> on PATH, the NDK's shader-tools (the NDK named, else the newest under the SDK)
+    if os.environ.get(var): yield os.environ[var]
+    if p := shutil.which(name): yield p
+    sdk = [os.path.join(os.environ[v], 'ndk') for v in ('ANDROID_HOME', 'ANDROID_SDK_ROOT') if os.environ.get(v)]
+    for root in (os.environ.get('ANDROID_NDK_HOME'), os.environ.get('ANDROID_NDK_ROOT'), *sorted((v for d in sdk for v in glob.glob(os.path.join(d, '*'))), key=ndk_version, reverse=True)):
+        if root: yield from sorted(glob.glob(os.path.join(root, 'shader-tools', '*', name + '*')), reverse=True)[:1]
+
 @functools.lru_cache(maxsize=None)
-def spirv_tool(name, var):   # $<var>, <name> on PATH, or the NDK's (shader-tools, which every build has: no SPIRV-Tools of one's own needed); None: not found
-    if os.environ.get(var): return os.environ[var]
-    if p := shutil.which(name): return p
-    for root in (os.environ.get('ANDROID_NDK_HOME'), *(glob.glob(os.path.join(os.environ.get('ANDROID_HOME', ''), 'ndk', '*')))):
-        if root:
-            for c in sorted(glob.glob(os.path.join(root, 'shader-tools', '*', name + '*')), reverse=True): return c
-    return None
+def spirv_tool(name, var, usable=None):   # the first candidate (that usable(path) accepts); None: not found
+    return next((c for c in spirv_tools(name, var) if usable is None or usable(c)), None)
+
+# Every spirv-opt call passes --preserve-interface (OPT_PS, OPT_VS, spv_npu_split.OPT), which the NDK's shader-tools do not know (SPIRV-Tools v2022.4 in r28 and
+# the r29 beta): that spirv-opt refused every module, which then stayed unoptimized. A program is taken only if its --help lists the flag
+OPT_NEEDS = '--preserve-interface'
+_opt_usable = {}
+def opt_usable(exe):
+    if exe not in _opt_usable:
+        try: _opt_usable[exe] = OPT_NEEDS in subprocess.run([exe, '--help'], capture_output=True, text=True, timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired): _opt_usable[exe] = False
+    return _opt_usable[exe]
+OPT_WHERE = f'$SPIRV_OPT or PATH, a SPIRV-Tools that knows {OPT_NEEDS}: the NDK\'s is too old'
 
 # spirv_lib.IN_PROCESS where SPIRV_LIB names libocn_spirv (the phone's app, which may not start programs): the call sites then use spirv_lib
-def spirv_opt(): return spirv_lib.IN_PROCESS if spirv_lib.path() else spirv_tool('spirv-opt', 'SPIRV_OPT')
+def spirv_opt(): return spirv_lib.IN_PROCESS if spirv_lib.path() else spirv_tool('spirv-opt', 'SPIRV_OPT', opt_usable)
 def spirv_val(): return spirv_lib.IN_PROCESS if spirv_lib.path() else spirv_tool('spirv-val', 'SPIRV_VAL')   # spv_hmma.py and spv_npu_split.py check what they write with it (they looked on PATH alone: a Mac without
                                                                 # Homebrew's SPIRV-Tools stopped the install at spv_hmma.py and made no NPU parts)
 
@@ -1125,7 +1141,7 @@ def post_one(src, dst, k):
         z = z_variant(hdr, ins)
         if z: files['.z.spv'] = z; nz = 1
         else: bad = 1; lines.append(f'[RED] {k}: no position output found, no depth -1..1 variant')
-    if opt_files(files, stage, res): lines.append(f'[RED] {k}: spirv-opt failed or is missing (SPIRV_OPT, PATH, the NDK\'s shader-tools): {", ".join(res["opt_failed"])} left unoptimized')
+    if opt_files(files, stage, res): lines.append(f'[RED] {k}: spirv-opt failed or is missing ({OPT_WHERE}): {", ".join(res["opt_failed"])} left unoptimized')
     if npu_src: lines += npu_cut(k, npu_src, files, res)   # after opt_files: the parts are spv_npu_split.py's own, optimized as it does
     for suffix, b in files.items(): put(dst / f'{k}{suffix}', b)
     put(dst / f'{k}.res.json', json.dumps(res).encode())   # last: a shader whose res.json is there has all its files (spv_build.py skips it on the next run)

@@ -21,6 +21,8 @@ it, and what a change must keep. Players start at the [README](README.md); the a
 - **Python 3.14** with the modules in `.github/requirements/tools.txt`, in a venv: `python3 -m venv <dir> && <dir>/bin/pip install -r .github/requirements/tools.txt`.
   The system Python lacks them, and a tool run with it stops at its first import.
 - **The Android SDK** with the NDK, CMake 3.22 and build-tools, a JDK and adb.
+- **A SPIRV-Tools newer than the NDK's** on PATH (Homebrew's or Ubuntu's `spirv-tools`) for the shader post-pass on a computer and its tests: the NDK's spirv-opt (v2022.4)
+  lacks `--preserve-interface`, so the post-pass takes it only for spirv-val and spirv-as.
 - **.NET 10** for the shader translator (the prebuilt `dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate`, whose fingerprints are in `dm/gfx/tools/dmsh_chain.lock`) and the
   extractor (`dm/tools/nx_extract`, built on first use).
 - **Your own copy of the game** as a `.nup`, kept outside the repository. Nothing from the game or from Nintendo may enter the repository: no game files, keys,
@@ -39,8 +41,7 @@ it, and what a change must keep. Players start at the [README](README.md); the a
 - **Host and graphics unit tests** (on a Mac): `make -C dm/host/tests GAME=0400486024DEC000 run`, `make -C dm/gfx/tests GAME=0400486024DEC000 run` and
   `make -C dm/gfx/tex/tests run`. `make -C dm/host/tests GAME=0400486024DEC000 asan tsan-threads` runs them under the sanitizers; exceptions are listed in `dm/sanitizers`.
 - **Fuzzing:** the parsers of the files a player brings have harnesses, `dm/tools/fuzz/fuzz_<parser>.py --time 300`; a finding goes into `dm/tools/fuzz/corpus`.
-- **Lint:** `dm/tools/lint_python.py` (ruff and pyright, pinned in `.github/requirements/lint.txt`) fails only on a finding that is not in its baseline.
-- **CI** (`.github/workflows`) builds the host with the NDK, runs the tool tests that need neither the game nor a Mac, and lints the Python.
+- **CI** (`.github/workflows/android.yml`, on every pull request) builds the host with the NDK and runs the tool tests that need neither the game, a Mac nor a phone.
 - **On a phone:** install the APK with `adb install`; `files/env.txt` holds a run's switches, and `files/log.txt` and `adb logcat -s OcarinaNative` the log
   ([Logs and diagnostics](docs/android.md#logs-and-diagnostics)).
 

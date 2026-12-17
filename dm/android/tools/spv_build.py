@@ -368,7 +368,7 @@ def translate(w):
             if stage == 'vs' and not dmsh_ampere.is_nvn2(ctl) and (tf := tf_layout(key, ctl)): tfs[key] = tf
     if opt_keys:   # in -j processes, each running spirv-opt per module: with threads, this script's own work (reading, writing, res.json) held one core and spirv-opt waited
         step('optimize'); print(f'spv_build: {len(opt_keys)} shaders of chain {sa.OPT_FROM} through spirv-opt ({sa.spirv_opt() or "not found"})', flush=True)
-        if not sa.spirv_opt(): sys.exit('[RED] spv_build: spirv-opt not found (SPIRV_OPT, PATH or the NDK\'s shader-tools): chain 7 needs it')
+        if not sa.spirv_opt(): sys.exit(f'[RED] spv_build: spirv-opt not found ({sa.OPT_WHERE}): chain 7 needs it')
         done, nbad = 0, 0
         with sa.pool(a.j) as ex:   # spawned processes; interpreters in the app (spv_android.pool)
             for lines in ex.map(sa.upgrade_opt, itertools.repeat(out), opt_keys, chunksize=16):
