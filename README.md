@@ -1,8 +1,10 @@
 # Ocarina Native
 
 My goal was to play **The Legend of Zelda: Ocarina of Time** for Nintendo Switch 2 on my AYN Odin 3 Portal. Not a version of it with
-corners cut until it runs, but the game as it was made: its original picture, its own upscaler (with help from the NPU), every plant and shadow in place, at a frame rate that is real and
+corners cut until it runs, but the game as it was made: its original picture, its own upscaler (with help from the NPU), every plant and shadow in place, no input lag, at a frame rate that is real and
 evenly paced.
+
+Made and tested on the AYN Odin 3 and Odin 3 Portal (Snapdragon 8 Elite, Adreno 830, 16 GB, Android 15) in Standard Performance mode, with help from Claude.
 
 ## Where it comes from
 
@@ -13,7 +15,7 @@ handheld's packing runs on python.org's Python for Android with Capstone, Zstand
 Other games' profiles, nxnative's Mac and iOS players and DroidPlay's desktop apps for
 Windows, Linux and the Mac, and other inherited parts this game does not use, were thinned out.
 
-So this is not an emulator. The game's own code runs natively on the handheld's CPU, and its graphics are replayed on the GPU through Vulkan, with its shaders
+The game's own code runs natively on the handheld's CPU, and its graphics are replayed on the GPU through Vulkan, with its shaders
 translated for it. You bring your own copy of your own game; the handheld prepares the rest. It is made for one game and one version (title
 `0400486024DEC000`, version 1.1.1), and neither this repository nor the app holds any game file, key or other Nintendo content.
 
@@ -29,7 +31,7 @@ translated for it. You bring your own copy of your own game; the handheld prepar
   and the Vulkan render stages, read in Perfetto and Android Performance Analyzer. All of the game's 489 places were measured for shader and graphics pipeline optimization. The app reports each frame's CPU and GPU time separately to Android's performance hints (ADPF), so the handheld clocks for the work that is actually there.
 - **No gimmicks.** The app never slows the game by itself, does not pin the GPU's clock by default, and ships no additional driver: the handheld's own, or one you bring.
 
-**Status:** in development. In passes over the first place of each of the 45 stages, with the frame rate unlocked, 39 ran at 30 fps or more, 16 of them at 40 or more. Five were under 30: those are still getting worked on. But even steady 24 fps is very playable here. Made and tested on the AYN Odin 3 and Odin 3 Portal (Snapdragon 8 Elite, Adreno 830, 16 GB, Android 15).
+**Status:** in development. In passes over the first place of each of the 45 stages, with the frame rate unlocked, 39 ran at 30 fps or more, 16 of them at 40 or more. Five were under 30: those are still getting worked on. But even steady 24 fps is very playable here.
 
 ## What you need
 
@@ -58,7 +60,7 @@ in-game menu. A new game starts with:
 
 | Setting | Default | Choices |
 |---|---|---|
-| 3D resolution | 1440 x 810 (75 %, Original: the game's original size) | 1707 x 960, 1280 x 720, 960 x 540, Dynamic |
+| 3D resolution | 1440x810 (75 %, Original: the game's original size) | 1707x960, 1280x720, 960x540, Dynamic |
 | Frame rate | 30 fps | Unlocked, or a fixed rate the screen shows evenly (60, 40, 30, 24 or 20 fps on a 120 Hz screen) |
 | Shadow quality | Medium: 1600 px shadow maps, as a docked Switch 2 | Low: 1000 px, as in handheld mode; High: 3072 px |
 | Upscaler | Game's own | Bicubic, Snapdragon GSR, AMD FSR 1 |
