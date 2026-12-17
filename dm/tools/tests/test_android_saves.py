@@ -211,6 +211,27 @@ class Saves(unittest.TestCase):
         empty = self.tmp / 'empty'; empty.mkdir()
         self.assertEqual(self.find(empty), [])
 
+    def test_banana_native_backups(self):   # BananaNative's backup: <name>/main/ and device/ with <name>.manifest.tsv beside it, as its zip and as its backups folder
+        oot = {'account.sav': 'a', 'option.sav': 'o', 'slot_00/caption.sav': 'c', 'slot_00/progress.sav': 'p', 'slot_01/progress.sav': 'q'}
+        name = '20261217-115900'
+        stage = tree(self.tmp / 'stage', {f'{name}.manifest.tsv': 'm', **{f'{name}/main/{k}': v for k, v in oot.items()}})   # its zip, unpacked
+        self.assertEqual(self.find(stage), [['BananaNative', 'null', f'{name}/main', '-', name, '5', '-']])
+        phone = tree(self.tmp / 'phone', {f'saves/{TID}/caption.sav': 'old', f'saves/{TID}/progress.sav': 'old'})   # a slot's files at the top: what the game can't read
+        self.assertEqual(self.run_java('import', phone, TID, stage, 0, self.tmp / 'kept'), ['kept', 'installed'])
+        self.assertEqual(files_of(phone / 'saves'), {f'{TID}/{k}': v.encode() for k, v in oot.items()})   # the save's own top, not main/ inside it
+        both = tree(self.tmp / 'both', {f'{name}.manifest.tsv': 'm', f'{name}/main/account.sav': 'a', f'{name}/device/d.bin': 'd'})
+        self.assertEqual(self.find(both)[0][:4], ['BananaNative', 'null', f'{name}/main', f'{name}/device'])
+        backups = tree(self.tmp / 'sb', {f'save-backups/{TID}/20261216-090000.manifest.tsv': 'm', f'save-backups/{TID}/20261216-090000/main/account.sav': 'old',
+                                         f'save-backups/{TID}/{name}.manifest.tsv': 'm', f'save-backups/{TID}/{name}/main/account.sav': 'new',
+                                         f'save-backups/{TID}/20261101-080000.manifest.tsv': 'm', f'save-backups/{TID}/20261101-080000/account.sav': 'first'})   # its layout 1
+        self.assertEqual(sorted(r[:4] for r in self.find(backups)), [['BananaNative', TID, f'save-backups/{TID}/20261101-080000', '-'],
+                                                                     ['BananaNative', TID, f'save-backups/{TID}/20261216-090000/main', '-'],
+                                                                     ['BananaNative', TID, f'save-backups/{TID}/{name}/main', '-']])
+        copied = tree(self.tmp / 'copied', {'backup/main/account.sav': 'a', 'backup/device/d.bin': 'd'})   # a backup folder copied without its manifest
+        self.assertEqual(self.find(copied)[0][:4], ['BananaNative', 'null', 'backup/main', 'backup/device'])
+        other = tree(self.tmp / 'other', {'mysave/main/data.bin': 'x'})   # another save whose top is one folder named main: the save as it is
+        self.assertEqual(self.find(other)[0][:3], ['folder', 'null', 'mysave/main'])
+
     def test_bare_device_save(self):   # a game with both kinds of save: the folder matching its device save goes there
         root = tree(self.tmp / 'stage', {'pick/common.dat': 'c'})
         phone = tree(self.tmp / 'phone', {f'saves/{TID}/userdata.dat': 'u', f'saves/{TID}_device/common.dat': 'old'})

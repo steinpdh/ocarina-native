@@ -25,8 +25,23 @@ public class DriverCheck {
             break;
         case "elf64": System.out.println(LauncherDriver.elf64(new File(a[1]))); break;
         case "folder": { LauncherDriver.Pkg p = new LauncherDriver.Pkg(); p.vendor = a[1]; p.name = a[2]; System.out.println(LauncherDriver.folder(p)); break; }
+        case "read": { LauncherDriver.Pkg p = LauncherDriver.read(new File(a[1])); System.out.println(p == null ? "null" : p.value); break; }
         }
     }
+}
+'''
+
+# org.json is only a stub in android.jar: for read(), a stand-in that takes a flat object of string values (what an AdrenoTools meta.json holds), ahead of the stubs
+JSON = r'''package org.json;
+import java.util.*; import java.util.regex.*;
+public class JSONObject {
+    final Map<String, String> m = new HashMap<>();
+    public JSONObject(String s) throws JSONException {
+        if (!s.trim().startsWith("{")) throw new JSONException("not an object");
+        Matcher k = Pattern.compile("\"([^\"]*)\"\\s*:\\s*(\"([^\"]*)\"|[^,}\\s]+)").matcher(s);
+        while (k.find()) m.put(k.group(1), k.group(3) != null ? k.group(3) : k.group(2));
+    }
+    public String optString(String k, String d) { String v = m.get(k); return v != null ? v : d; }
 }
 '''
 
@@ -43,10 +58,15 @@ class DriverPackage(unittest.TestCase):
         cls.build = Path(tempfile.mkdtemp())
         src = cls.build / 'src'; out = cls.build / 'out'; src.mkdir(); out.mkdir()
         (src / 'DriverCheck.java').write_text(DRIVER)
+        (src / 'org/json').mkdir(parents=True); (src / 'org/json/JSONObject.java').write_text(JSON)
+        (src / 'org/json/JSONException.java').write_text('package org.json;\npublic class JSONException extends Exception { public JSONException(String s) { super(s); } }\n')
         javas = [str(p) for p in (REPO / 'dm/android/java').rglob('*.java')] + [str(src / 'DriverCheck.java')]
         subprocess.run([JDK[0], '-source', '8', '-target', '8', '-Xlint:none', '-nowarn', '-encoding', 'UTF-8', '-bootclasspath', str(ANDROID_JAR), '-cp', str(ANDROID_JAR),
                         '-d', str(out), *javas], check=True, capture_output=True)
-        cls.classes = out
+        shim = cls.build / 'json'; shim.mkdir()   # compiled apart from the launcher's classes (they use more of org.json), first on the run's class path
+        subprocess.run([JDK[0], '-source', '8', '-target', '8', '-Xlint:none', '-nowarn', '-d', str(shim), str(src / 'org/json/JSONObject.java'), str(src / 'org/json/JSONException.java')],
+                       check=True, capture_output=True)
+        cls.classes = f'{shim}{os.pathsep}{out}'
 
     @classmethod
     def tearDownClass(cls): shutil.rmtree(cls.build)
@@ -56,7 +76,7 @@ class DriverPackage(unittest.TestCase):
 
     def run_java(self, *args) -> 'list[str]':
         assert JDK is not None
-        r = subprocess.run([JDK[1], '-cp', f'{ANDROID_JAR}{os.pathsep}{self.classes}', 'org.nxnative.android.DriverCheck', *map(str, args)], capture_output=True, text=True)
+        r = subprocess.run([JDK[1], '-cp', f'{self.classes}{os.pathsep}{ANDROID_JAR}', 'org.nxnative.android.DriverCheck', *map(str, args)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines()
 
@@ -94,6 +114,15 @@ class DriverPackage(unittest.TestCase):
         self.assertEqual(self.run_java('folder', '', '../../x'), ['x'])
         self.assertEqual(self.run_java('folder', '', '...'), ['driver'])
         self.assertEqual(len(self.run_java('folder', 'V' * 50, 'N' * 50)[0]), 60)
+
+    def test_a_package_being_added_is_read(self):   # add() unzips into drivers/.add and reads it there before the rename: every Add failed while read() refused dot folders
+        z = self.zip_of('Turnip_Gen8_V41_patched.zip', {'meta.json': b'{"name": "Turnip Gen8 V41", "vendor": "Mesa", "libraryName": "libvulkan_freedreno.so"}',
+                                                        'libvulkan_freedreno.so': elf(183)})
+        add = self.tmp / 'drivers' / '.add'; add.mkdir(parents=True)
+        self.assertEqual(self.run_java('unzip', z, add, 1 << 20), ['2'])
+        self.assertEqual(self.run_java('read', add), ['drivers/.add/libvulkan_freedreno.so'])
+        (add / 'libvulkan_freedreno.so').unlink()   # meta.json naming a library the folder lacks
+        self.assertEqual(self.run_java('read', add), ['null'])
 
 
 if __name__ == '__main__':

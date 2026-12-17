@@ -49,11 +49,11 @@ final class LauncherDriver {
     List<Pkg> packages() {
         List<Pkg> out = new ArrayList<>(); File[] ds = root().listFiles(); if (ds == null) return out;
         java.util.Arrays.sort(ds);
-        for (File d : ds) { Pkg p = read(d); if (p != null) out.add(p); }
+        for (File d : ds) { Pkg p = d.getName().startsWith(".") ? null : read(d); if (p != null) out.add(p); }   // not .add, a package being added
         return out;
     }
     static Pkg read(File d) {
-        File m = new File(d, "meta.json"); if (!d.isDirectory() || d.getName().startsWith(".") || !m.isFile()) return null;
+        File m = new File(d, "meta.json"); if (!d.isDirectory() || !m.isFile()) return null;   // any folder: add reads its .add before the rename
         try {
             JSONObject j = new JSONObject(new String(Launcher.readAll(m), StandardCharsets.UTF_8));
             Pkg p = new Pkg(); p.dir = d; p.name = j.optString("name", d.getName()); p.vendor = j.optString("vendor", ""); p.version = j.optString("driverVersion", "");

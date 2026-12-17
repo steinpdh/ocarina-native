@@ -8,6 +8,7 @@
 //     JKSV                             JKSV/<game>/<user> - <date>/, with .nx_save_meta.bin (title ID at 5, type at 37) from its rewrite on
 //     EdiZon                           EdiZon/saves/<title ID>/<date>/, with edizon_save_metadata.json ("title_id")
 //     Checkpoint                       Checkpoint/saves/0x<title ID> <game>/<date> <user>/
+//     BananaNative (and its forks)     save-backups/<title ID>/<yyyyMMdd-HHmmss>/main/ and device/, <name>.manifest.tsv beside it (its first backups: the save itself)
 //   Anything else is a save folder as it is (UltraTears' userdata/save/<user ID>/, an emulator's folder picked at the save itself, a save site's zip): the folder
 //   picked or a zip's one top folder, or, when the game has a save here already, the folder whose names match it best. Several saves (users, dates) are all
 //   returned, for the player to pick; another game's only when nothing else is there.
@@ -85,6 +86,7 @@ final class Saves {
         if (jk.isFile()) { out.add(jksv(d, jk, hint)); return true; }
         if (ed.isFile()) { out.add(edizon(d, ed, hint)); return true; }
         if (ryujinx(d)) { out.add(ryujinxSave(d)); return true; }
+        Found bn = banana(d, hint); if (bn != null) { out.add(bn); return true; }
         boolean any = false; Map<String, Found> titles = new LinkedHashMap<>();
         boolean deviceUser = d.getName().matches("0{32}");   // yuzu's user folder of device saves
         for (File k : list(d)) {
@@ -158,13 +160,31 @@ final class Saves {
     }
     static Found dated(File d, String hint) {   // a backup folder named by its date: the save as it is
         Found f = new Found(); f.account = d; f.titleId = hint; f.label = d.getName();
-        f.format = d.getName().contains(" @ ") ? "JKSV" : d.getName().matches("\\d{8}_\\d{6}") ? "EdiZon" : "Checkpoint";
+        f.format = d.getName().contains(" @ ") ? "JKSV" : d.getName().matches("\\d{8}_\\d{6}") ? "EdiZon" : manifest(d).isFile() ? "BananaNative" : "Checkpoint";
         return f;
     }
-    static boolean backups(File d) {   // only dated backup folders inside (EdiZon's saves/<title ID>/)
-        File[] ks = list(d); if (ks.length == 0) return false;
-        for (File k : ks) if (!k.isDirectory() || !DATED.matcher(k.getName()).matches()) return false;
-        return true;
+    // BananaNative's backup as it writes it since its layout 2: <name>/main/ (the save) and <name>/device/ (the device save, if the game has one), with
+    // <name>.manifest.tsv beside the folder, in a zip as well (its SaveZip). Without the manifest (a folder copied on its own) only a folder of nothing but main/ and
+    // device/ both, or of main/ alone under BananaNative's backup name: a save of another game whose top is one folder named main stays that save as it is
+    static Found banana(File d, String hint) {
+        File m = new File(d, "main"), v = new File(d, "device");
+        if (!m.isDirectory() && !v.isDirectory()) return null;
+        for (File k : list(d)) if (!k.isDirectory() || !(k.getName().equals("main") || k.getName().equals("device"))) return null;
+        if (!manifest(d).isFile() && !(m.isDirectory() && v.isDirectory()) && !d.getName().matches("\\d{8}-\\d{6}")) return null;
+        Found f = new Found(); f.format = "BananaNative"; f.label = d.getName(); f.titleId = hint;
+        if (m.isDirectory()) f.account = m;
+        if (v.isDirectory()) f.device = v;
+        return f;
+    }
+    static File manifest(File d) { return new File(d.getAbsoluteFile().getParentFile(), d.getName() + ".manifest.tsv"); }
+    static boolean backups(File d) {   // only dated backup folders inside (EdiZon's saves/<title ID>/; BananaNative's save-backups/<title ID>/, with their manifests)
+        File[] ks = list(d); boolean any = false;
+        for (File k : ks) {
+            if (k.isFile() && k.getName().endsWith(".manifest.tsv")) continue;
+            if (!k.isDirectory() || !DATED.matcher(k.getName()).matches()) return false;
+            any = true;
+        }
+        return any;
     }
     static String format(File parent) {   // whose layout a title ID's folder is in, from the folder holding it
         if (USER.matcher(parent.getName()).matches()) return "yuzu";
