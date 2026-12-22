@@ -1,6 +1,8 @@
 // The NativeActivity's library (apk/AndroidManifest.xml android.app.lib_name): one APK carries the host of every game packed on the computer, each built for its
 // profile as lib/arm64-v8a/libdmhost_<title ID>.so (CMakeLists.txt), and this loader starts the one the launcher picked (java Launcher.java): the activity's intent
 // extra "game" names it. The game runs in a process of its own (android:process=":game"): a host cannot be loaded twice, so every launch is a fresh process.
+// A Snapdragon 8 Gen 2 (board platform kalama) has a host of its own, libdmhost8g2_<title ID>.so: the same game built with dm/android/gen2/host.patch (its README).
+// Every other phone runs libdmhost_<title ID>.so, which nothing of the 8 Gen 2's is in.
 // Extra "selftest" (boolean): the picked host runs its built-in self test instead of its game (front_android.c reads DM_FORCE_SELFTEST).
 #include <android/log.h>
 #include <android/native_activity.h>
@@ -9,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/system_properties.h>
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OcarinaNative", __VA_ARGS__)   // the host's tag (front_android.c)
 
@@ -36,12 +39,19 @@ static int valid_id(const char *s) {   // 16 hexadecimal digits: no path can be 
     return 1;
 }
 
+static int gen2(void) { char p[PROP_VALUE_MAX] = ""; __system_property_get("ro.board.platform", p); return !strcmp(p, "kalama"); }   // (LauncherNpu.kalama)
+
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *a, void *saved, size_t saved_size) {
     char game[64]; int selftest = 0;
     if (!intent_extras(a, game, sizeof game, &selftest) || !valid_id(game)) {
         LOG("[RED] loader: started without a game (intent extra \"game\" = a title ID): nothing to run"); ANativeActivity_finish(a); return; }
     char lib[96]; snprintf(lib, sizeof lib, "libdmhost_%s.so", game);
-    void *h = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);   // the app's native library folder is on the loader's search path
+    void *h = NULL;
+    if (gen2()) {
+        char own[96]; snprintf(own, sizeof own, "libdmhost8g2_%s.so", game); h = dlopen(own, RTLD_NOW | RTLD_GLOBAL);
+        if (h) snprintf(lib, sizeof lib, "%s", own); else LOG("loader: no %s in this app (%s): %s", own, dlerror(), lib);
+    }
+    if (!h) h = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);   // the app's native library folder is on the loader's search path
     if (!h) { LOG("[RED] loader: %s is not in this app (%s): update the app from the computer (scripts/build_android_from_nsp.py)", lib, dlerror()); ANativeActivity_finish(a); return; }
     void (*create)(ANativeActivity *, void *, size_t) = (void (*)(ANativeActivity *, void *, size_t))dlsym(h, "ANativeActivity_onCreate");
     if (!create) { LOG("[RED] loader: %s has no ANativeActivity_onCreate", lib); ANativeActivity_finish(a); return; }

@@ -62,20 +62,56 @@ class Module(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class KalamaModule(unittest.TestCase):   # the Odin 2 Portal's build: its 5.15 kernel checks indirect calls into a module with the module's own __cfi_check
+    def test_cmake_builds_it(self):
+        cm = (REPO / 'dm/android/CMakeLists.txt').read_text()
+        for f in ['cdsp_on_kmi_kalama.S', '-DCOMPAT=\\"qcom,kalama-cdsp-pas\\"', 'ld.lld -r -o ocn_cdsp_on_kalama.ko', 'add_custom_target(ocn_cdsp_on_kalama ']:
+            self.assertIn(f, cm)
+
+    @unittest.skipUnless(NDK_BIN and (NDK_BIN / 'clang').exists(), "needs the Android NDK's clang (ANDROID_HOME, or the Mac's default)")
+    def test_its_cfi_check_starts_a_page_and_its_numbers_are_the_kernels(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            subprocess.run([NDK_BIN / 'clang', '--target=aarch64-linux-gnu', *CFLAGS, '-DCOMPAT="qcom,kalama-cdsp-pas"', '-c', NPU / 'cdsp_on.c', '-o', t / 'c.o'], check=True)
+            subprocess.run([NDK_BIN / 'clang', '--target=aarch64-linux-gnu', '-c', NPU / 'cdsp_on_kmi_kalama.S', '-o', t / 'k.o'], check=True)
+            subprocess.run([NDK_BIN / 'ld.lld', '-r', '-o', t / 'm.ko', t / 'c.o', t / 'k.o'], check=True)
+            b = (t / 'm.ko').read_bytes()
+        hdrs, names = kmi.sections(b); sec = dict(zip(names, hdrs))
+        self.assertEqual(sec['.text'][8], 4096)   # the section on a page, so the kernel finds the check at the start of one
+        st = sec['.symtab']; strs = hdrs[st[6]]; syms = {}
+        for i in range(0, st[5], 24):
+            nm, info, other, shndx, value, size = struct.unpack_from('<IBBHQQ', b, st[4] + i)
+            syms[b[strs[4] + nm:].split(b'\0', 1)[0].decode()] = (shndx, value)
+        shndx, value = syms['__cfi_check']
+        self.assertEqual(names[shndx], '.text'); self.assertEqual(value % 4096, 0)
+        self.assertEqual(b[hdrs[shndx][4] + value:hdrs[shndx][4] + value + 8], bytes.fromhex('5f2403d5c0035fd6'))   # bti c; ret: lets every checked call through
+        self.assertIn(b'qcom,kalama-cdsp-pas', b); self.assertNotIn(b'qcom,sun-cdsp-pas', b)
+        s = (NPU / 'cdsp_on_kmi_kalama.S').read_text()
+        self.assertIn('vermagic=5.15.123-g94ea6c79c823 SMP preempt mod_unload modversions aarch64', s)
+        self.assertNotIn('kCFI type hash', s)
+
+
 class Script(unittest.TestCase):
     def test_script_is_shell_and_ends_as_the_launcher_waits(self):
         s = (NPU / 'npu_on.sh').read_text()
         if shutil.which('sh'): subprocess.run(['sh', '-n', NPU / 'npu_on.sh'], check=True)
-        self.assertIn('''trap 'echo "== end"' EXIT''', s); self.assertIn('echo "== on"', s)
+        self.assertRegex(s, r'''trap '(dl_back; )?echo "== end"' EXIT'''); self.assertIn('echo "== on"', s)
         self.assertLess(s.index('trap'), s.index('exit 1'))   # every way out says == end
         j = (REPO / 'dm/android/java/org/nxnative/android/NpuSwitch.java').read_text()
         for name in re.findall(r'"(ocn_cdsp_on\.ko|npu_on\.sh|npu_on\.log)"', j): self.assertIn(name, s + 'npu_on.sh')
+        self.assertIn('"ocn_cdsp_on_kalama.ko"', j); self.assertIn('"npu_on_kalama.sh"', j)   # the 8 Gen 2's, copied under the names above
         self.assertIn('"== end"', j); self.assertIn('"\\n== on"', j)
         for stop in re.findall(r'echo "stop: ([^"]+)"', s): self.assertTrue(stop)   # the launcher shows a stop line's words
 
+    def test_the_8_gen_2s_script_is_its_own(self):   # and the Odin 3's knows nothing of it
+        s = (NPU / 'npu_on.sh').read_text(); k = (NPU / 'npu_on_kalama.sh').read_text()
+        for w in ('kalama', 'adsprpc-smd', 'download_mode'): self.assertNotIn(w, s); self.assertIn(w, k)
+        if shutil.which('sh'): subprocess.run(['sh', '-n', NPU / 'npu_on_kalama.sh'], check=True)
+        self.assertIn("""trap 'dl_back; echo "== end"' EXIT""", k); self.assertIn('echo "== on"', k); self.assertIn('[ -f "$D/ocn_cdsp_on.ko" ]', k)
+
     def test_the_apk_carries_them(self):
         b = (REPO / 'dm/android/tools/build_apk.py').read_text()
-        self.assertIn("'assets/npu/ocn_cdsp_on.ko'", b); self.assertIn("'assets/npu/npu_on.sh'", b)
+        self.assertIn("'assets/npu/' + os.path.basename(m)", b); self.assertIn("'assets/npu/' + sh", b)   # each module with its own script
         p = (REPO / 'scripts/build_android_from_nsp.py').read_text()
         self.assertEqual(p.count('*npu_module('), 1)   # the app (make_apk)
 

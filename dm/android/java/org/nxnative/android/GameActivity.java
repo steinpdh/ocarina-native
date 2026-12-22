@@ -10,8 +10,11 @@ import android.view.View;
 // bars come back for a swipe from the edge and slide away again, and the touch controls' insets (Gamepad.onApplyWindowInsets)
 // then see the whole screen.
 public class GameActivity extends NativeActivity {
+    // A Snapdragon 8 Gen 2's memory helpers (RamOnline, KeepTop): what they are for was found and measured on that chip's handhelds alone, so no other phone runs them
+    static final boolean GEN2 = LauncherNpu.kalama();
     @Override protected void onCreate(Bundle b) {
         base();   // before super.onCreate loads the host, which reads its environment as it starts
+        if (GEN2) { RamOnline.hold(this, game()); KeepTop.init(this, game()); }   // the device's offline RAM (PASR) back before the host takes its memory
         super.onCreate(b);
         // A test run's start over adb (Launcher onLock: --ez show_when_locked true): over the lock screen, the screen turned and kept on
         if (getIntent() != null && getIntent().getBooleanExtra("show_when_locked", false)) {
@@ -21,9 +24,18 @@ public class GameActivity extends NativeActivity {
     }
     @Override protected void onResume() {
         super.onResume();
+        if (GEN2) { KeepTop.resumed(this, game(), true); RamOnline.hold(this, game()); }
         GameKeepAlive.start(this);   // from the foreground only (Android 12 and later refuse it from the background)
         LiveSettings.resumed(this, getIntent() != null ? getIntent().getStringExtra("game") : null);   // the launcher's changes since, where the game takes them as it runs
     }
+    @Override protected void onPause() {
+        if (GEN2) { RamOnline.letGo(); KeepTop.resumed(this, game(), false); }   // a suspended game takes no new memory: the firmware may manage its RAM again
+        super.onPause();
+    }
+    // Another screen's activity taking the top place while the game stays resumed (KeepTop: a second screen's home made again by the low-memory killer)
+    @Override public void onTopResumedActivityChanged(boolean isTop) { super.onTopResumedActivityChanged(isTop); if (GEN2) KeepTop.topChanged(isTop); }
+    @Override public void onTrimMemory(int level) { super.onTrimMemory(level); if (GEN2) KeepTop.trim(level); }
+    String game() { return getIntent() != null ? getIntent().getStringExtra("game") : null; }
     @Override public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
         if (has) immersive();   // the bars return when the app loses focus (the keyboard, a dialog); take them back on return

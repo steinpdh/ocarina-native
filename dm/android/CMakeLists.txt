@@ -136,6 +136,14 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ocn_cdsp_on.ko
   COMMAND ${NDK_BIN}/ld.lld -r -o ocn_cdsp_on.ko ocn_cdsp_on_c.o ocn_cdsp_on_kmi.o
   DEPENDS ${KMOD}/cdsp_on.c ${KMOD}/cdsp_on_kmi.S WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} VERBATIM)
 add_custom_target(ocn_cdsp_on DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ocn_cdsp_on.ko)
+# the same module for the Snapdragon 8 Gen 2 (AYN Odin 2 Portal, "kalama"): its DSP's compatible string and its 5.15 kernel's numbers (clang CFI: kmi.py)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ocn_cdsp_on_kalama.ko
+  COMMAND ${CMAKE_C_COMPILER} --target=aarch64-linux-gnu -O2 -ffreestanding -fno-builtin -fno-stack-protector -mgeneral-regs-only -fno-pic
+          -fno-asynchronous-unwind-tables -fno-ident -DCOMPAT=\"qcom,kalama-cdsp-pas\" -c ${KMOD}/cdsp_on.c -o ocn_cdsp_on_kalama_c.o
+  COMMAND ${CMAKE_C_COMPILER} --target=aarch64-linux-gnu -c ${KMOD}/cdsp_on_kmi_kalama.S -o ocn_cdsp_on_kalama_kmi.o
+  COMMAND ${NDK_BIN}/ld.lld -r -o ocn_cdsp_on_kalama.ko ocn_cdsp_on_kalama_c.o ocn_cdsp_on_kalama_kmi.o
+  DEPENDS ${KMOD}/cdsp_on.c ${KMOD}/cdsp_on_kmi_kalama.S WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} VERBATIM)
+add_custom_target(ocn_cdsp_on_kalama DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ocn_cdsp_on_kalama.ko)
 
 # libadrenotools (dm/third_party/libadrenotools, BSD 2-Clause), built as its CMake files build it. The host opens libadrenotools.so only when DM_VK_DRIVER is set: the
 # constructor of liblinkernsbypass, linked into it, rewrites the protection of the linker's dlopen page as it loads. The hooks are looked for in the app's native library

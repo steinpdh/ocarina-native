@@ -3,12 +3,15 @@
 own modules, written as the module's metadata in assembly (dm/android/npu/cdsp_on_kmi.S, which dm/android/CMakeLists.txt assembles into ocn_cdsp_on.ko).
 
 A module loads only if it carries the running kernel's exact numbers: the vermagic string, the checksum (CRC) of every kernel function it imports and of
-struct module's layout (module_layout), the size of struct module with the offsets of its init and exit pointers, and, with kCFI (clang's control-flow
-integrity, on in Android's GKI kernels), the type hash in the word before init_module and cleanup_module that the kernel's indirect call checks. The vendor's
+struct module's layout (module_layout), the size of struct module with the offsets of its init and exit pointers, and the control-flow integrity form of the
+kernel's indirect calls: with kCFI (clang's, in Android's GKI kernels since 6.1) the type hash in the word before init_module and cleanup_module; with the
+earlier clang CFI (Android 13's 5.15 kernels, whose modules each have a __cfi_check) a __cfi_check of the module's own at the start of a page, which the kernel
+calls for any indirect call into the module, init_module's included (kernel/cfi.c: a module without one is refused at the call). The vendor's
 modules on the phone were built against that kernel, so each number is taken as the vote of all of them; any disagreement stops the script.
 
 The modules folder: a copy of the phone's /vendor_dlkm/lib/modules (or /vendor/lib/modules), kept outside this repository. On 2026-12-11/12 the Odin 3's
-firmware 1.0.0.187 (61 modules) and the Odin 3 Portal's 1.0.0.256 (293) gave the same numbers (kernel 6.6.87-android15-8).
+firmware 1.0.0.187 (61 modules) and the Odin 3 Portal's 1.0.0.256 (293) gave the same numbers (kernel 6.6.87-android15-8); on 2026-12-18 the Odin 2 Portal's
+Odin2Portal_V1.0.0.338 (296 modules, kernel 5.15.123-android13-8, clang CFI) gave cdsp_on_kmi_kalama.S.
 --check: compare with an existing .S instead of writing it (exit 1 when it differs).
 """
 import collections, glob, os, struct, sys
@@ -59,8 +62,10 @@ def read(path, votes):
             nm = syms[info >> 32][0]
             if nm in ("init_module", "cleanup_module"):
                 votes[nm + " offset"][off] += 1
+    old_cfi = any(nm == "__cfi_check" for nm, _, _ in syms)
+    votes["cfi"]["clang CFI" if old_cfi else "kCFI"] += 1
     for nm, shndx, value in syms:   # the kCFI type hash: the 32-bit word just before the function
-        if nm in ("init_module", "cleanup_module") and 0 < shndx < len(hdrs) and value >= 4 and hdrs[shndx][1] == 1:
+        if not old_cfi and nm in ("init_module", "cleanup_module") and 0 < shndx < len(hdrs) and value >= 4 and hdrs[shndx][1] == 1:
             votes[nm + " kcfi"][struct.unpack_from("<I", b, hdrs[shndx][4] + value - 4)[0]] += 1
 
 
@@ -76,7 +81,9 @@ def numbers(folder):
         if len(top) > 1:
             sys.exit(f"stop: the phone's modules disagree on {k}")
         pick[k] = top[0][0]
-    need = ["vermagic", "this_module size", "init_module offset", "cleanup_module offset", "init_module kcfi", "cleanup_module kcfi"] + ["crc " + s for s in IMPORTS]
+    need = ["vermagic", "cfi", "this_module size", "init_module offset", "cleanup_module offset"] + ["crc " + s for s in IMPORTS]
+    if pick.get("cfi") == "kCFI":
+        need += ["init_module kcfi", "cleanup_module kcfi"]
     missing = [k for k in need if k not in pick]
     if missing:
         sys.exit(f"stop: not found in the phone's modules: {missing}")
@@ -84,14 +91,27 @@ def numbers(folder):
 
 
 def assembly(pick):
+    if pick["cfi"] == "clang CFI":
+        L = [f"// Written by dm/android/tools/kmi.py from the phone's own modules: the kernel's interface numbers for {MODNAME} (cdsp_on.c).",
+             f"// Kernel {pick['vermagic'].split()[0]}, clang CFI: the module's own __cfi_check, page-aligned, lets the kernel's checked calls into it through.",
+             # BTI landing pads (hint #34, bti c) for the kernel's indirect calls, as the phone's modules have
+             ".section .text, \"ax\", @progbits", ".balign 4096", ".global __cfi_check", ".type __cfi_check, %function", "__cfi_check:", "    hint #34", "    ret",
+             ".size __cfi_check, . - __cfi_check",
+             ".section .init.text, \"ax\", @progbits", ".balign 4", ".global init_module", ".type init_module, %function", "init_module:", "    hint #34", "    b ocn_cdsp_init",
+             ".section .exit.text, \"ax\", @progbits", ".balign 4", ".global cleanup_module", ".type cleanup_module, %function", "cleanup_module:", "    hint #34", "    b ocn_cdsp_exit"]
+        return tail(pick, L)
     L = [f"// Written by dm/android/tools/kmi.py from the phone's own modules: the Odin 3 kernel's interface numbers for {MODNAME} (cdsp_on.c).",
          f"// Kernel {pick['vermagic'].split()[0]}: firmware 1.0.0.187 (Odin 3) and 1.0.0.256 (Odin 3 Portal) agree.",
          # the hash word, then the entry: a BTI landing pad (hint #34, bti c) for the kernel's indirect call, as the phone's modules have (paciasp, also one)
          ".section .init.text, \"ax\", @progbits", ".balign 4", f".word {pick['init_module kcfi']:#010x}   // kCFI type hash of int (*)(void)",
          ".global init_module", ".type init_module, %function", "init_module:", "    hint #34", "    b ocn_cdsp_init",
          ".section .exit.text, \"ax\", @progbits", ".balign 4", f".word {pick['cleanup_module kcfi']:#010x}   // kCFI type hash of void (*)(void)",
-         ".global cleanup_module", ".type cleanup_module, %function", "cleanup_module:", "    hint #34", "    b ocn_cdsp_exit",
-         ".section .modinfo, \"a\", @progbits", f".asciz \"name={MODNAME}\"", f".asciz \"vermagic={pick['vermagic']}\"", f".asciz \"license={LICENSE}\"",
+         ".global cleanup_module", ".type cleanup_module, %function", "cleanup_module:", "    hint #34", "    b ocn_cdsp_exit"]
+    return tail(pick, L)
+
+
+def tail(pick, L):
+    L += [".section .modinfo, \"a\", @progbits", f".asciz \"name={MODNAME}\"", f".asciz \"vermagic={pick['vermagic']}\"", f".asciz \"license={LICENSE}\"",
          ".section __versions, \"a\", @progbits", ".balign 8"]
     for s in IMPORTS:
         L += [f".quad {pick['crc ' + s]:#010x}", f".asciz \"{s}\"", ".balign 64, 0"]

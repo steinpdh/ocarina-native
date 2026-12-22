@@ -1,0 +1,56 @@
+turnip/a740: wait between a draw whose vertex shader spills and one whose does not
+
+On the Adreno 740 (chip id 0x43050a01) the vertex pipeline now and then stops for
+good where a draw whose vertex shader spills registers to private memory and one
+whose does not are in the shader processors together, with a third being loaded:
+VFD, SP, VPC and HLSQ stay busy, the rasterizer and the bus idle, and after 0.32 s
+the GPU's hang detection fires and KGSL skips the submission. Why the pipeline
+stops is not known, and the same hang comes with Qualcomm's driver, so this does
+not mend a fault of Turnip's: it keeps the GPU out of the state the hang was found
+in. CP_WAIT_FOR_IDLE goes between two such draws, whichever comes first, on this
+GPU only. Draws in a row that all spill, or all do not, run beside each other as
+before.
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9a5ce50..8567c2a 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8846,6 +8846,23 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    const struct tu_program_state *program = cmd->state.program;
+    struct tu_render_pass_state *rp = &cmd->state.rp;
+ 
++   /* On the Adreno 740 the GPU is idle between a draw whose vertex shader
++    * spills registers to private memory and one whose does not, whichever
++    * comes first. With both in the shader processors and a third draw being
++    * loaded, the vertex pipeline now and then stopped for good (VFD, SP, VPC
++    * and HLSQ busy, the rasterizer and the bus idle) until the GPU's hang
++    * detection ended the submission. Why it stops is not known; the same
++    * hang comes with Qualcomm's driver. No hang was seen between two draws
++    * that both spill.
++    */
++   if ((uint32_t) cmd->device->physical_device->dev_id.chip_id == 0x43050a01) {
++      const struct tu_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++      bool spills = vs && vs->variant && vs->variant->pvtmem_size > 0;
++      if (spills != cmd->state.last_draw_spilled)
++         tu_cs_emit_wfi(cs);
++      cmd->state.last_draw_spilled = spills;
++   }
++
+    trace_start_draw(
+       &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count,
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_VERTEX]),
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 521ef52..20e61cc 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -671,6 +671,10 @@ struct tu_cmd_state
+ 
+    struct tu_vs_params last_vs_params;
+    bool last_draw_indexed;
++   /* the draw before this one had a vertex shader with private memory
++    * (tu6_draw_common)
++    */
++   bool last_draw_spilled;
+ 
+    /* Set by tu_sw_multiview_draw() while it replays a draw for a single view
+     * on devices without HW multiview. Outside of it SW multiview is never

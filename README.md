@@ -22,22 +22,26 @@ translated for it. You bring your own copy of your game, the handheld prepares t
 ## Authentic first
 
 - **The game's own picture.** By default it draws at the game's original size, 1440x810, with its own anti-aliasing, and goes to the screen's 1080p
-  through the game's own upscaler, the neural network it ships with. On a Snapdragon 8 Elite that network can run on the NPU, which hands some ms of GPU time back to the game. Shadows default to the size a docked Switch 2 draws them.
+  through the game's own upscaler, the neural network it ships with. On a Snapdragon 8 Elite or 8 Gen 2 that network can run on the NPU, which hands some ms of GPU time back to the game. Shadows default to the size a docked Switch 2 draws them.
 - **Nothing taken out.** No setting removes anything from the game or thins out its world. Settings change how it is drawn and paced, never what is in it.
 - **Real frames, evenly paced.** No frame generation and no interpolation: every frame shown is one the game made. The frame rates on offer are the ones the
   screen shows evenly (30 fps is every frame for exactly four refreshes of the 120 Hz screen), and each frame is queued for its refresh through Vulkan's display
   timing, so 30 fps looks like 30 fps and not like a stutter between 40 and 24.
 - **Speed found, not faked.** Where a place ran slow, the cause was found and fixed in the code with Perfetto system traces that carry the Adreno's counters
   and the Vulkan render stages, read in Perfetto and Android Performance Analyzer. All of the game's 489 places were measured for shader and graphics pipeline optimization. The app reports each frame's CPU and GPU time separately to Android's performance hints (ADPF), so the handheld clocks for the work that is actually there.
-- **No gimmicks.** The app never slows the game by itself, does not pin the GPU's clock by default, and ships no additional driver: works out of the box with Qualcomm's system driver, but you can also try one you bring.
+- **No gimmicks.** The app never slows the game by itself and does not pin the GPU's clock by default. It runs on the handheld's own Qualcomm driver, except on the
+  Snapdragon 8 Gen 2, where that driver runs out of memory in Hyrule Field: there it runs on Mesa's open-source Turnip driver, which the app carries, built from
+  Mesa's source. You can also try a driver you bring.
 
 **Status:** in development. In passes over the first place of each of the 45 stages, with the frame rate unlocked, 39 ran at 30 fps or more, 16 of them at 40 or more. Five were under 30: those are still getting worked on. But even steady 24 fps is very playable here.
 
 ## What you need
 
 - **The game as a `.nup` file**, your own copy, version 1.1.1 (v131072): about 26 GB. Keep it on the device: the game reads its files from it.
-- **An Android handheld or phone with an Adreno GPU and 12 GB of RAM or more**, on Android 10 or later. Only the Odin 3 (Portal) on Android 15 has been tested; Mali GPUs
-  are not supported. The NPU upscaler needs a Snapdragon 8 Elite, and the NPU switch an AYN handheld.
+- **An Android handheld or phone with an Adreno GPU and 12 GB of RAM or more**, on Android 10 or later. Supported: the AYN Odin 3 and Odin 3 Portal on Android 15.
+  Experimental: AYN's Snapdragon 8 Gen 2 handhelds (Odin 2, Odin 2 Mini, Odin 2 Portal, Thor); an Odin 2 Portal runs the game at about 20 to 40 fps on their
+  defaults, depending on the place. The game's screen says which of the two your device is; any other is not tested but may play. Mali GPUs are not supported. The NPU upscaler needs a Snapdragon 8 Elite
+  or 8 Gen 2, and the NPU switch an AYN handheld.
 - **Free space:** about 8 GB besides the `.nup` while the device prepares the game, about 4 GB kept once it is ready, and about half a gigabyte for the shaders'
   cache after the first start.
 - **The app:** grab it in [Releases](https://github.com/steinpdh/ocarina-native/releases), or build it ([Building the app](docs/android.md#building-the-app)).
@@ -49,7 +53,7 @@ translated for it. You bring your own copy of your game, the handheld prepares t
    shaders translated for its GPU, and their pack. That takes about 40 minutes on an Odin 3, with its progress on the screen and in a notification. You can
    pause it and leave. It resumes from where it was. The game then appears in the launcher.
 3. **Press Play.** On a device whose NPU can run the game's upscaler, the app first offers to set that up ([The NPU](docs/android.md#the-npu)). The first start
-   then prepares the shaders for the handheld's graphics driver, before the game starts: about 14 minutes on an Odin 3, with how far it is on the screen. You can
+   then prepares the shaders for the handheld's graphics driver, before the game starts: about 14 minutes on an Odin 3 and 25 on a Snapdragon 8 Gen 2, with how far it is on the screen. You can
    leave and come back. What is done is kept. **Play now** on that screen starts the game at once and compiles the rest while you play, with short stops in
    places seen first. Later starts take a few seconds.
 
@@ -60,6 +64,7 @@ in-game menu. A new game starts with:
 
 | Setting | Default | Choices |
 |---|---|---|
+| Game language | American English | The game's other 14 languages |
 | 3D resolution | 1440x810 (75 %, Original: the game's original size) | 1707x960, 1280x720, 960x540, Dynamic |
 | Frame rate | 30 fps | Unlocked, or a fixed rate the screen shows evenly (60, 40, 30, 24 or 20 fps on a 120 Hz screen) |
 | Shadow quality | Medium: 1600 px shadow maps, as a docked Switch 2 | Low: 1000 px, as in handheld mode; High: 3072 px |
@@ -72,12 +77,15 @@ in-game menu. A new game starts with:
 | Controller face buttons | By position | By label |
 | Game rumble | On | Off |
 | Rumble strength | 100 % | 0 % up to 300 % |
-| Game's upscaler on the NPU | Off until set up | On (Snapdragon 8 Elite) |
-| GPU driver | The system's own | A driver package you add |
+| Game's upscaler on the NPU | Off until set up | On (Snapdragon 8 Elite or 8 Gen 2) |
+| GPU driver | The system's own (Turnip, built in, on the Snapdragon 8 Gen 2) | A driver package you add |
 
+On AYN's Snapdragon 8 Gen 2 handhelds a new game starts at 1280x720 with AMD FSR 1 and FXAA, the frame rate unlocked, on the built-in Turnip driver:
+the game's own upscaler takes a larger share of that GPU's frame. The game's upscaler, with its network's middle on the NPU, stays a choice. These handhelds run a build of the game's host of their own, so nothing made for them changes how the game
+runs on the Odin 3 ([dm/android/gen2](dm/android/gen2/README.md)).
 
 Each setting says what it does and costs on the settings screen. More on [docs/android.md](docs/android.md#settings). A setting changed in the launcher
-while the game runs reaches the game when you go back to it. The ones it reads only at its start (shadow resolution, GPU driver, rumble) offer a
+while the game runs reaches the game when you go back to it. The ones it reads only at its start (shadow resolution, language, GPU driver, rumble) offer a
 restart first.
 
 ## Saves

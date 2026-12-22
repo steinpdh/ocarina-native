@@ -153,7 +153,7 @@ final class LauncherPrepare {
         final LinearLayout root = new LinearLayout(l); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(l.px(40), l.px(20), l.px(40), l.px(16));
         // in two columns where the screen is wider than tall (build): what it is and its buttons, beside the steps; the scroll only for a screen too small even so
         android.widget.ScrollView sv = new android.widget.ScrollView(l); sv.setBackgroundColor(Launcher.INK); sv.setFillViewport(true);
-        sv.addView(root); l.setContentView(sv);
+        sv.addView(root); l.screen(sv);
         final int mine = ++shows;
         final Runnable tick = new Runnable() { public void run() {
             if (!shown || mine != shows) return;

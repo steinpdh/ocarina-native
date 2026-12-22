@@ -1,0 +1,80 @@
+vulkan/pipeline_cache: keep a loaded cache's entries in the application's storage
+
+With VK_PIPELINE_CACHE_CREATE_USE_APPLICATION_STORAGE_BIT (Vulkan SC's bit 2 of
+VkPipelineCacheCreateFlagBits, taken with Vulkan SC's meaning: the application keeps
+pInitialData unchanged for the cache's lifetime), vk_pipeline_cache_load neither copies
+an entry nor deserializes it: each becomes a raw data object over the application's
+bytes, which vk_pipeline_cache_lookup_object deserializes when a create first looks it
+up (as it already does for entries of a type the driver does not import). Without the
+bit the load is unchanged.
+
+Turnip imports its shaders at the load (tu_shader_ops), so a large cache made every
+shader it held, with its code in GPU memory, whether or not anything used it. The app
+maps its cache file and passes the bit, so the entries are file pages the kernel reads
+in for what a session looks up and can drop again.
+
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
+index 225ba3a..3e0be79 100644
+--- a/src/vulkan/runtime/vk_pipeline_cache.c
++++ b/src/vulkan/runtime/vk_pipeline_cache.c
+@@ -100,6 +100,38 @@ const struct vk_pipeline_cache_object_ops vk_raw_data_cache_object_ops = {
+    .destroy = vk_raw_data_cache_object_destroy,
+ };
+ 
++/* VK_PIPELINE_CACHE_CREATE_USE_APPLICATION_STORAGE_BIT, Vulkan SC's bit 2 of VkPipelineCacheCreateFlagBits,
++ * taken here with Vulkan SC's meaning: the application keeps pInitialData, unchanged, for the cache's lifetime
++ * and that of every cache it is merged into. The entries are then not copied at the load, nor deserialized:
++ * each stays a raw data object over the application's bytes until a lookup deserializes it. A large cache
++ * otherwise makes every shader it holds at the load, with its GPU memory, whether or not anything uses it.
++ */
++#define VK_PIPELINE_CACHE_CREATE_USE_APPLICATION_STORAGE_BIT_SC 0x00000004
++
++static struct vk_raw_data_cache_object *
++vk_raw_data_cache_object_borrow(struct vk_device *device,
++                                const void *key_data, size_t key_size,
++                                const void *data, size_t data_size)
++{
++   VK_MULTIALLOC(ma);
++   VK_MULTIALLOC_DECL(&ma, struct vk_raw_data_cache_object, data_obj, 1);
++   VK_MULTIALLOC_DECL_SIZE(&ma, char, obj_key_data, key_size);
++
++   if (!vk_multialloc_alloc(&ma, &device->alloc,
++                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE))
++      return NULL;
++
++   vk_pipeline_cache_object_init(device, &data_obj->base,
++                                 &vk_raw_data_cache_object_ops,
++                                 obj_key_data, key_size);
++   data_obj->data = data;
++   data_obj->data_size = data_size;
++
++   memcpy(obj_key_data, key_data, key_size);
++
++   return data_obj;
++}
++
+ struct vk_raw_data_cache_object *
+ vk_raw_data_cache_object_create(struct vk_device *device,
+                                 const void *key_data, size_t key_size,
+@@ -602,9 +634,18 @@ vk_pipeline_cache_load(struct vk_pipeline_cache *cache,
+       const struct vk_pipeline_cache_object_ops *ops =
+          find_ops_for_type(cache->base.device->physical, type);
+ 
+-      struct vk_pipeline_cache_object *object =
+-         vk_pipeline_cache_create_and_insert_object(cache, key_data, key_size,
+-                                                    data, data_size, ops);
++      struct vk_pipeline_cache_object *object;
++      if (cache->flags & VK_PIPELINE_CACHE_CREATE_USE_APPLICATION_STORAGE_BIT_SC) {
++         struct vk_raw_data_cache_object *data_obj =
++            vk_raw_data_cache_object_borrow(cache->base.device, key_data,
++                                            key_size, data, data_size);
++         object = data_obj ?
++            vk_pipeline_cache_insert_object(cache, &data_obj->base) : NULL;
++      } else {
++         object = vk_pipeline_cache_create_and_insert_object(cache, key_data,
++                                                             key_size, data,
++                                                             data_size, ops);
++      }
+ 
+       if (object == NULL) {
+          vk_pipeline_cache_log(cache, "Failed to load pipeline cache object");

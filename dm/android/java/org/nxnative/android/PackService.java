@@ -155,6 +155,7 @@ public class PackService extends Service {
             vars.add("LIBCAPSTONE_PATH=" + libs);
             vars.add("OCN_UNPACK_LIB=" + libs + "/libocn_unpack.so");
             vars.add("SPIRV_LIB=" + libs + "/libocn_spirv.so");
+            if (LauncherNpu.kalama()) vars.add("OCN_STEADY_WRITES=1");   // the low-memory killer ended the Prepare on the Odin 2 Portal (phone_pack.py Steady)
             String[] args = {"python3", tools + "/dm/android/tools/phone_pack.py", "prepare", "fd:" + fd, work.getPath(), gameDir(this, id).getPath(),
                              "--xlate", libs + "/libdmsh_xlate.so", "--fonts", new File(pack, "fonts").getPath(), "--report", rep.getPath()};
             System.loadLibrary("ocn_pack");

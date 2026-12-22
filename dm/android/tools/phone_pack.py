@@ -68,6 +68,27 @@ def npu_part(name):   # an upscaler network's part for the NPU, which spv_androi
     return len(name) > 21 and name[16:21] == '.npu_' or name[16:] == '.npu.json'
 
 
+STEADY = 64 << 20   # bytes
+
+
+class Steady:
+    """Writes that wait for the storage every STEADY bytes, with OCN_STEADY_WRITES=1 (PackService.java, on a Snapdragon 8 Gen 2); nothing without it. An app's update takes
+    the 3.5 GB of shaders out of the game's pack as 103,000 files and packs them again at once. The kernel lets 1-2 GB of that stand unwritten, which it can't reclaim: on
+    the Odin 2 Portal, whose top 4 GB are a Movable zone, the Normal zone then stayed at its low mark, the memory stall rose, and the low-memory killer ended the Prepare
+    itself. add(n, sync, *read): n bytes were written; at the limit sync() waits for them, and the pages of the files in read (descriptors, all on storage) are let go"""
+    def __init__(self): self.on, self.n = os.environ.get('OCN_STEADY_WRITES') == '1', 0
+
+    def add(self, n, sync, *read):
+        if not self.on: return
+        self.n += n
+        if self.n < STEADY: return
+        self.n = 0; sync()
+        for fd in read: self.drop(fd)
+
+    def drop(self, fd):
+        if self.on and hasattr(os, 'posix_fadvise'): os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+
+
 def pack_spv_store(spv, dst, say=print, progress=None, room=room):
     """The spv folder → dst (spv_pack.h's layout), unless dst holds the folder as it is already → dst. progress(done, total) while it packs; room(f, need, what)
     checks the drive first (the Mac's build gives its own, which names the drive)"""
@@ -83,14 +104,16 @@ def pack_spv_store(spv, dst, say=print, progress=None, room=room):
         if head[:8] == SPK_MAGIC and head[24:SPK_HEAD] == digest: say(f'{dst.name}: the shaders as packed already ({len(files):,} files)'); return dst
     sizes = [f.stat().st_size for f in files]
     room(dst, SPK_DATA + sum(-(-n // 16) * 16 for n in sizes) + 48 * len(files), 'the shaders\' pack')
-    tmp, ents, off = dst.with_name(dst.name + '.new'), [], SPK_DATA
+    tmp, ents, off, steady = dst.with_name(dst.name + '.new'), [], SPK_DATA, Steady()
     try:
         with open(tmp, 'wb') as o:
             o.write(bytes(SPK_DATA))
             for i, f in enumerate(files):
                 if progress and i % 2000 == 0: progress(i, len(files))
-                data = f.read_bytes(); pad = -len(data) % 16
+                with open(f, 'rb') as r: data = r.read(); steady.drop(r.fileno())
+                pad = -len(data) % 16
                 o.write(data + bytes(pad)); ents.append((f.name.encode(), off, len(data))); off += len(data) + pad
+                steady.add(len(data) + pad, lambda: (o.flush(), os.fsync(o.fileno())), o.fileno())
             o.write(b''.join(struct.pack('<32sQII', n, a, k, k) for n, a, k in ents))
             o.seek(0); o.write(SPK_MAGIC + struct.pack('<IIQ', 1, len(ents), off) + digest)
         os.replace(tmp, dst)
@@ -355,7 +378,7 @@ def seed_spv(game, work, say):
     spv.over (npu_part), as the shaders step left them. spv_build.py then keeps every shader whose record still matches, and translates the rest. → how many files"""
     import struct
     pack, spv, tmp = game / SPV_PACK, work / 'spv', work / 'spv.seed'
-    shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir()
+    shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(); steady = Steady()
     try:
         with open(pack, 'rb') as f:
             head = f.read(SPK_HEAD)
@@ -370,7 +393,7 @@ def seed_spv(game, work, say):
                 if not name or name.startswith('.') or '/' in name or '\\' in name or stored != length: raise ValueError(f'entry {i} ({name!r})')
                 f.seek(off); data = f.read(length)
                 if len(data) != length: raise ValueError(f'{name} is cut short')
-                (tmp / name).write_bytes(data)
+                (tmp / name).write_bytes(data); steady.add(length, os.sync, f.fileno())   # (sync: the many small files at once, as an fsync each would take minutes)
         n = count
         over = game / 'spv.over'
         if over.is_dir():

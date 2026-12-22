@@ -114,6 +114,23 @@ class Launcher(Base):   # the launcher's settings, and the host's settings files
                                            'dynamic|Dynamic (480 to 810 rows)', 'default 810, range 810-480, kept 0.5: 540, dynamic: 810', '4 4 true', ''])
 
     @unittest.skipUnless(JDK and ANDROID_JAR, 'needs a JDK (JAVA_HOME, or javac on PATH) and the Android SDK (ANDROID_HOME, or the Mac\'s default)')
+    def test_launcher_lists_the_profiles_languages_without_control_data(self):
+        # The Game language row (Launcher.languages): Ocarina of Time's .nup carries no control data, so its profile's DM_LANGUAGES lists them, every code one the
+        # launcher knows (none dropped); control data's flags win over the list; neither: no languages, no row
+        prof = dict(ln.split('=', 1) for ln in (REPO / 'dm/games/0400486024DEC000/android_defaults.txt').read_text(encoding='utf-8').splitlines()
+                    if ln and not ln.startswith('#') and '=' in ln)
+        out = self.jvm('LangCheck', r"""public class LangCheck { public static void main(String[] a) {
+    StringBuilder b = new StringBuilder(); for (String[] l : Launcher.languages(null, a[0])) b.append(l[0]).append(',');
+    byte[] nacp = new byte[0x3030]; nacp[0x302C] = 0x05;   // American English and Japanese
+    StringBuilder c = new StringBuilder(); for (String[] l : Launcher.languages(nacp, a[0])) c.append(l[0]).append(',');
+    System.out.println(b + " " + c + " " + Launcher.languages(null, null).size() + " " + Launcher.languages(new byte[0x3030], null).size());
+} }
+""", prof['DM_LANGUAGES'])
+        listed = prof['DM_LANGUAGES'].split(',')
+        self.assertEqual(len(listed), 15)
+        self.assertEqual(out.split('\n'), [f"{','.join(listed)}, en-US,ja, 0 0", ''])
+
+    @unittest.skipUnless(JDK and ANDROID_JAR, 'needs a JDK (JAVA_HOME, or javac on PATH) and the Android SDK (ANDROID_HOME, or the Mac\'s default)')
     def test_launcher_frame_rate_starts_at_the_profiles_rate(self):
         # The Frame rate's default (Launcher.fpsChoices, nearest) from Ocarina of Time's android_defaults.txt DM_FPS_CAP, 30 since 2026-12-16: kept
         # where the screen's refresh lists it; on a 144 Hz screen, which shows 30 unevenly, the nearest rate it lists (24), never Unlocked; every rate where the refresh is
@@ -221,7 +238,7 @@ class Library(Base):
             ba.library_add(gid, so, loader, st, {'name': gid})
         self.assertEqual(sorted(ba.library()), sorted([GID, '0100A6301214E000']))
         ran = []
-        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])):
+        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])), mock.patch.object(ba, 'turnip_driver', lambda logs, env: None):
             apk = ba.make_apk(Path('sdk'), self.tmp, {})
         self.assertEqual(apk, self.tmp / 'data' / f'nxnative.{os.getpid()}.apk')   # this run's own copy: another build packing at the same time can't swap it under the install
         cmd = ran[0]
@@ -236,7 +253,7 @@ class Library(Base):
         st = self.tmp / 'st'; st.mkdir(); (st / 'main.patched.bin').write_bytes(b'x')
         ba.library_add(GID, so, loader, st, {'name': GID})
         ran = []
-        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])):
+        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])), mock.patch.object(ba, 'turnip_driver', lambda logs, env: None):
             ba.make_apk(Path('sdk'), self.tmp, {})
         libs = lambda cmd: [Path(cmd[i + 1]).name for i, c in enumerate(cmd) if c == '--lib']
         self.assertEqual(libs(ran[0]), list(ba.VK_DRIVER_LIBS))
@@ -244,9 +261,28 @@ class Library(Base):
         self.assertEqual(ba.driver_libs(b), [b / n for n in ba.VK_DRIVER_LIBS])
         (self.tmp / 'data/loader/libhook_impl.so').unlink()   # a library from before: its APK goes without the missing one
         ran.clear()
-        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])):
+        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])), mock.patch.object(ba, 'turnip_driver', lambda logs, env: None):
             ba.make_apk(Path('sdk'), self.tmp, {})
         self.assertEqual(libs(ran[0]), [n for n in ba.VK_DRIVER_LIBS if n != 'libhook_impl.so'])
+
+    def test_built_in_driver(self):   # the Turnip driver (dm/third_party/turnip/build.sh): built into the library once, packed with --driver; a failed build packs none
+        so = self.tmp / f'libdmhost_{GID}.so'; so.write_bytes(b'host'); loader = self.tmp / 'libnxloader.so'; loader.write_bytes(b'loader')
+        st = self.tmp / 'st'; st.mkdir(); (st / 'main.patched.bin').write_bytes(b'x'); ba.library_add(GID, so, loader, st, {'name': GID})
+        ran, code = [], [0]
+        def run(cmd, log, env=None, fatal=True):
+            cmd = [str(c) for c in cmd]; ran.append(cmd)
+            if cmd[1].endswith('build.sh') and not code[0]:
+                for f in ba.build_apk.DRIVER_FILES: (Path(cmd[3]) / f).parent.mkdir(parents=True, exist_ok=True); (Path(cmd[3]) / f).write_bytes(b'x')
+            return code[0] if cmd[1].endswith('build.sh') else 0
+        drv = lambda cmd: cmd[cmd.index('--driver') + 1] if '--driver' in cmd else None
+        with mock.patch.object(ba.bi, 'run', run):
+            ba.make_apk(Path('sdk'), self.tmp, {})
+            self.assertTrue(ran[0][1].endswith('dm/third_party/turnip/build.sh')); self.assertEqual(drv(ran[1]), str(self.tmp / 'data/driver'))
+            ran.clear(); ba.make_apk(Path('sdk'), self.tmp, {})   # built already: packed as it is
+            self.assertEqual(len(ran), 1); self.assertEqual(drv(ran[0]), str(self.tmp / 'data/driver'))
+            (self.tmp / 'data/driver/build.stamp').write_text('other\n'); code[0] = 1; ran.clear()   # the scripts changed and the build fails: the app goes without
+            ba.make_apk(Path('sdk'), self.tmp, {})
+            self.assertEqual(len(ran), 2); self.assertIsNone(drv(ran[1])); self.assertFalse((self.tmp / 'data/driver/build.stamp').exists())
 
     def test_no_host_no_apk(self):
         with self.assertRaises(ba.BuildError): ba.make_apk(Path('sdk'), self.tmp, {})
@@ -256,7 +292,8 @@ class Library(Base):
         so = self.tmp / f'libdmhost_{GID}.so'; so.write_bytes(b'host'); loader = self.tmp / 'libnxloader.so'; loader.write_bytes(b'loader')
         st = self.tmp / 'st'; st.mkdir(); (st / 'main.patched.bin').write_bytes(b'x'); ba.library_add(GID, so, loader, st, {'name': GID})
         ran = []
-        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])), mock.patch.object(ba, 'core_version', lambda: '0.3.1'):
+        with mock.patch.object(ba.bi, 'run', lambda cmd, log, env=None: ran.append([str(c) for c in cmd])), mock.patch.object(ba, 'core_version', lambda: '0.3.1'), \
+             mock.patch.object(ba, 'turnip_driver', lambda logs, env: None):
             ba.make_apk(Path('sdk'), self.tmp, {})
         self.assertEqual(ran[0][ran[0].index('--version-name') + 1], '0.3.1')
 

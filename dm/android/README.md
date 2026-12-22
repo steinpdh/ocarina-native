@@ -21,14 +21,15 @@ Played on an AYN Odin 3 and an Odin3 Portal (Qualcomm's Adreno 830 and its own d
 
 ## The launcher
 
-The app's launcher (`java/org/nxnative/android/Launcher.java`) shows the game once its files are in `Android/data/<package>/files/games/<title ID>/` (icon, name
-and version from their `icon.jpg` and `control.nacp`), and the Prepare screen until then; a tap opens the game's settings screen, and Play starts it. The app's icon
+The app's launcher (`java/org/nxnative/android/Launcher.java`) shows the game once its files are in `Android/data/<package>/files/games/<title ID>/` (name
+and version from their `control.nacp`), and the Prepare screen until then; a tap opens the game's settings screen, and Play starts it. The app's icon
 is the adaptive icon in `apk/res` (a cartoon ocarina on cream, with a one-colour layer for themed icons and the notifications), which `tools/build_apk.py` links
-unless `--icon` names another; a game whose `.nup` carries no icon shows the same ocarina in its cover frame.
+unless `--icon` names another; the game shows the same ocarina in its cover frame, whether or not its `.nup` carries an icon.
 
 - **The host.** The game's host is `lib/arm64-v8a/libdmhost_<title ID>.so`. The NativeActivity's library is `libnxloader.so` (`loader.c`): it reads the intent
   extra `game` (the title ID) and forwards `ANativeActivity_onCreate` to the game's host. At start the host logs `versions: the app <versionName>, this game's host
-  <commit (version)>`, with `: one build` when they match (`app_version.h`).
+  <commit (version)>`, with `: one build` when they match (`app_version.h`). On a Snapdragon 8 Gen 2 the loader starts a host of that chip's own instead,
+  `libdmhost8g2_<title ID>.so`, built from this source with a patch over it ([gen2](gen2/README.md)); every other phone's host has nothing of it in.
 - **A process of its own.** The game runs in `:game` (`apk/AndroidManifest.xml`): a host is loaded once per process, so a start ends what is left of an earlier one
   and starts a fresh process.
 - **Per-game paths** (`front_android.c`): the game's files in `files/games/<id>/`, its settings in `files/games/<id>/launcher.txt` (and `env.txt`, for every game, in `files/`);
@@ -61,7 +62,7 @@ unless `--icon` names another; a game whose `.nup` carries no icon shows the sam
 
 ## Settings screen
 
-The game's settings screen shows its icon and name and the settings the host reads (`Launcher.java`, its `Setting`
+The launcher's screens have the app's version in the lower left corner (`Launcher.screen`). The game's settings screen shows the app's ocarina, the game's name and the settings the host reads (`Launcher.java`, its `Setting`
 rows): game language (`DM_LANG`, the game's own languages), 3D resolution (`DM_RENDER_ROWS`), frame rate (`DM_FPS_CAP`), shadow
 quality (`DM_SHADOW_TIER`), upscaler and anti-aliasing (`DM_VK_UPSCALER`, `DM_ANTIALIAS`), the performance overlay (`DM_HUD`: off, `fps` the frame rate alone, `1` all
 of it; `Hud.java`, blended over the presented images at the top left, its background as transparent as `DM_HUD_TRANSPARENCY` asks), Keep the GPU clock up

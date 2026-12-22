@@ -12,6 +12,9 @@ folder `games/0400486024DEC000/`, the Prepare's reports); its save, the shaders'
 - **The game:** its card shows its name and the space it takes. Tapping it opens its screen: the settings, grouped into Game, NPU, GPU driver and Controls, then **Play**, the
   save rows and **Remove game**. Lines like `DM_RENDER_ROWS=720` in `files/env.txt` win over the screen (those settings show greyed out): they are for tests.
 - **While the game runs**, **Play** on its screen goes back to it.
+- **Under the game's name**, the screen says whether this device is **Supported** (the AYN Odin 3 and Odin 3 Portal: tested, their defaults measured there,
+  each release checked there against the last), **Experimental** (AYN's Snapdragon 8 Gen 2 handhelds, the Odin 2, Odin 2 Mini, Odin 2 Portal and Thor: the
+  game runs, slower, on defaults of their own) or **Not tested** (it may still play). A tap gives the details.
 
 ## Preparing the game
 
@@ -25,7 +28,7 @@ and the launcher's files. It runs the same tools as a computer would, and makes 
 - **Pause, or leave:** each step is kept when done, and the translation keeps every shader it made, so a Prepare paused or stopped goes on from where it was.
 - **Keep the `.nup` where it is.** The game reads its files from it at every start. If it was moved or deleted, **Play** says so and asks you to pick it again.
 - **After an app update** whose packing tools changed, the app prepares the game again before it lists it, since the new app may need other code or shaders.
-  That Prepare keeps the shaders it can and takes a few minutes (3.4 minutes on an Odin 3).
+  That Prepare keeps the shaders it can and takes a few minutes (3.4 minutes on an Odin 3, 4.8 on an Odin 2 Portal).
 - **Space:** about 8 GB besides the `.nup` while it runs; once the game is ready, its work is deleted, and about 4 GB stay (most of it the shaders' pack).
 - `prepare.log` and `status.json` in `files/prepare/0400486024DEC000/` say what it did, for a report.
 
@@ -33,7 +36,7 @@ and the launcher's files. It runs the same tools as a computer would, and makes 
 
 The game's first start compiles its shaders for the phone's graphics driver into the driver's cache: 13,792 pipelines, the ones the game uses most, listed in its
 profile. That runs before the game starts, on the game's start screen: "Preparing the game for this phone's GPU", with a bar, the count, the minutes so far and an
-estimate. About 14 minutes on an Odin 3, the CPU at its limit meanwhile. You can leave and come back: what is done is kept, and it goes on from there. Then the game
+estimate. About 14 minutes on an Odin 3 and about 25 on a Snapdragon 8 Gen 2 with the built-in Turnip, the CPU at its limit meanwhile. You can leave and come back: what is done is kept, and it goes on from there. Then the game
 plays without stopping to compile, and later starts take a few seconds. It happens again after another graphics driver is chosen, and after some app updates.
 
 **Play now** on that screen (A, Start or a tap) starts the game at once: the rest compiles beside play, as it did before 2026-12-16, on half the CPU's cores at
@@ -67,7 +70,12 @@ its start: when one of those changed, Play asks whether to restart the game (pro
 - **Keep the GPU clock up** (Adreno): off by default, the GPU's clock left to the phone. On holds it at its highest clock: faster in some places, warmer, more battery.
 - **Fast CPU cores for rendering** (phones whose cores differ in speed): on by default. The game's two rendering threads run on the fastest cores: about 5 % more
   frames on an Odin 3, for about a fifth more power. Off keeps the phone cooler.
+- **Game language:** the language of the game's text, one of the 15 the game has; American English by default.
 - **Controls:** the controller's face buttons by position (an Xbox-style controller) or by label (one with Nintendo's letters), and rumble and its strength.
+  The Odin 2s start by position, the Thor by label.
+- **On AYN's Snapdragon 8 Gen 2 handhelds** a new game starts at 1280 x 720 with AMD FSR 1, FXAA and the frame rate unlocked, on the built-in Turnip driver
+  ([Another graphics driver](#another-graphics-driver)): the game's upscaler network takes a larger share of that GPU's frame. In Hyrule Field that is about
+  24 fps; the game's upscaler with its middle on the NPU, at 960 x 540, about the same and sharper.
 
 Not offered (2026-12-16): **Fewer plants**, which left out the forest's ferns, flowers and tree canopies (nothing may take from the game as it
 was made); **Game timing**, which held the music to the game's frames for Mario Wonder's music-timed levels and only adds silent gaps in Ocarina of Time; **CPU/GPU
@@ -102,9 +110,11 @@ with why each is set, are in its profile's `android_defaults.txt` (`dm/games/040
 
 ## The NPU
 
-On a phone with a Snapdragon 8 Elite, the NPU can do the matrix work of the game's upscaler network instead of the GPU: the same picture (it differs only in
-half-precision rounding), with 2 to 2.5 ms of the GPU's time a frame freed for the rest of the game. On an Odin 3: Zora's Fountain 24 to 29 fps, Hyrule Field
-29 to 33, at every 3D resolution. It needs:
+On a phone with a Snapdragon 8 Elite or 8 Gen 2, the NPU can do the matrix work of the game's upscaler network instead of the GPU: the same picture (it differs
+only in half-precision rounding), with 2 to 2.5 ms of the GPU's time a frame freed for the rest of the game. On an Odin 3: Zora's Fountain 24 to 29 fps, Hyrule Field
+29 to 33, at every 3D resolution. On an Odin 2 Portal at 960 x 540: Hyrule Field 24.5 fps, against 20.2 with the network on the GPU alone. Each size of the
+network is checked against the GPU's own result the first time it runs in a session, and stays on the GPU if they differ. On a Snapdragon 8 Gen 2 the NPU is offered
+only with the game's upscaler chosen (its default there is AMD FSR 1). It needs:
 
 1. **Two runtimes the app may not carry:** Microsoft's ONNX Runtime 1.21.0 (MIT) and Qualcomm's AI runtime 2.53.0 (Qualcomm's AI Stack License). The app
    downloads them from Maven Central into its own storage (91 MB, about 140 MB on the phone) and checks each file against the checksum it was built with. The
@@ -112,12 +122,12 @@ half-precision rounding), with 2 to 2.5 ms of the GPU's time a frame freed for t
    itself, fetched alone (about 200 KB) and checked against the checksum the app was built with, the same text the download installs. Nothing else is sent or
    received. Once installed, **Qualcomm's license** shows it again, and **Remove…** deletes the runtimes.
 2. **The toggle** Game's upscaler on the NPU, which shows once the runtimes are there.
-3. **On an AYN Odin 3, the NPU switched on:** its bootloader leaves the NPU off at every start. The app switches it on until the next restart with a small kernel
-   module of its own (7 KB, in the app), loaded as root through AYN's root helper (the one OdinHub uses). The module changes nothing a restart keeps, and
+3. **On an AYN Odin 3 or Snapdragon 8 Gen 2 handheld, the NPU switched on:** its bootloader leaves the NPU off at every start. The app switches it on until the
+   next restart with a small kernel module of its own (7 KB, in the app, a build for each of the two kernels), loaded as root through AYN's root helper (the one OdinHub uses). The module changes nothing a restart keeps, and
    on another phone or kernel it refuses to load. After a restart the app does it again when you press Play. **Stop…** takes your word back.
 
 **The first Play offers all of it at once** on a phone that can run it: **Accept and set up** accepts Qualcomm's license, opens the game's NPU section and starts
-the download there; once installed, the toggle goes on and, on an Odin 3, the NPU is switched on. **Not now** starts the game, and the NPU section keeps it for later. The
+the download there; once installed, the toggle goes on and, on an AYN handheld, the NPU is switched on. **Not now** starts the game, and the NPU section keeps it for later. The
 app asks once. Without the runtimes, or with the NPU off, the game's upscaler runs on the GPU.
 
 ## Another graphics driver
@@ -126,8 +136,13 @@ On a phone with an Adreno GPU, the game can run on a Vulkan driver you bring ins
 driver** section: **Add…** takes a driver package as downloaded, an AdrenoTools `.zip` with a `meta.json` and the driver's libraries, such as those of
 StevenMXZ's [Adreno-Tools-Drivers](https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases) (Qualcomm's drivers repacked from newer phones' firmware, and
 Turnip builds). The **GPU driver** choice then lists each package beside **The phone's own**, with its last start; **Remove…** deletes a package, the shaders'
-cache made with it and its start record. Only `meta.json` and 64-bit ARM `.so` files are taken from a package. The app carries no driver of its own, only what
-loads one (libadrenotools, and a hook that lets a Qualcomm driver built for Android 16 run on Android 15).
+cache made with it and its start record. Only `meta.json` and 64-bit ARM `.so` files are taken from a package.
+
+The app carries one driver of its own, **Turnip (built in)**: Mesa's open-source Vulkan driver for Adreno GPUs, built from one commit of Mesa's source with four
+small patches ([dm/third_party/turnip](../dm/third_party/turnip/README.md)); the GPU driver section shows its licenses. It is the default on AYN's Snapdragon
+8 Gen 2 handhelds, where Qualcomm's driver gives each pipeline that spills registers a scratch block of its own and runs out of memory as the game enters Hyrule
+Field, and it is offered on that chip alone. Besides it, the app carries only what loads a driver (libadrenotools, and a hook that lets a Qualcomm driver built for
+Android 16 run on Android 15).
 
 - **Each driver has its own shaders' cache**, so the first start on a new driver compiles the game's shaders again ([The first start](#the-first-start)).
 - **A driver that can't run** gets a `[RED] [vk] DM_VK_DRIVER …` line in the log saying why, and the game runs on the phone's driver. When a start with the driver

@@ -50,7 +50,7 @@ REMOTE = f'/sdcard/Android/data/{PKG}/files'
 # libadrenotools and its hooks (dm/android/CMakeLists.txt), in every APK: DM_VK_DRIVER opens a Vulkan driver of the player's through them (dm/android/vk_driver.c), so trying
 # one needs no other build. Built beside the loader, and kept with it in the library
 VK_DRIVER_LIBS = ('libadrenotools.so', 'libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', 'libbinder36_hook.so')
-NPU_MODULE = 'ocn_cdsp_on.ko'   # the NPU switch's kernel module (dm/android/npu), in every APK's assets: the launcher loads it on an Odin 3 on the player's word
+NPU_MODULES = ('ocn_cdsp_on.ko', 'ocn_cdsp_on_kalama.ko')   # the NPU switch's kernel module (dm/android/npu) for the Odin 3 and for the Odin 2 Portal, in every APK's assets: the launcher loads its phone's on the player's word
 
 
 def data_dir(): return data_home.data_dir()   # the library of game hosts, the loader, the self test and the APK (dm/android/tools)
@@ -116,8 +116,39 @@ def build_host(sdk, game_id, work, logs, env):   # → (the game's host, the loa
     bi.run([cm / 'cmake', '-G', 'Ninja', '-S', REPO / 'dm/android', '-B', bdir, f'-DCMAKE_MAKE_PROGRAM={cm / "ninja"}',
             f'-DCMAKE_TOOLCHAIN_FILE={ndk / "build/cmake/android.toolchain.cmake"}', '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-29',
             f'-DGAME={game_id}', f'-DPython3_EXECUTABLE={sys.executable}'], logs / 'android_cmake.log', env=env)
-    bi.run([cm / 'ninja', '-C', bdir, 'dmhost_app', 'nxloader', *[n[3:-3] for n in VK_DRIVER_LIBS], NPU_MODULE[:-3]], logs / 'android_host.log', env=env)
+    bi.run([cm / 'ninja', '-C', bdir, 'dmhost_app', 'nxloader', *[n[3:-3] for n in VK_DRIVER_LIBS], *[m[:-3] for m in NPU_MODULES]], logs / 'android_host.log', env=env)
+    build_host_gen2(ndk, cm, game_id, work, logs, env, bdir)
     return bdir / f'libdmhost_{game_id}.so', bdir / 'libnxloader.so', ndk
+
+
+# The Snapdragon 8 Gen 2's own host (dm/android/gen2): this checkout's dm/ copied to <work>/gen2_src with host.patch over it, built in <work>/android_host_gen2 and put
+# beside the other phones' host as libdmhost8g2_<title ID>.so. The checkout itself is not touched, so the host every other phone runs is built from it as if there were no patch
+GEN2_PATCH = REPO / 'dm/android/gen2/host.patch'
+def gen2_name(so): return so.with_name(so.name.replace('libdmhost_', 'libdmhost8g2_', 1))
+
+def gen2_tree(src, logs, env):   # → src, made anew: the unpatched files keep their times, so a build after this one compiles only the patched ones again
+    shutil.rmtree(src, ignore_errors=True); src.mkdir(parents=True)
+    shutil.copytree(REPO / 'dm', src / 'dm', symlinks=True, ignore=shutil.ignore_patterns('__pycache__', '.DS_Store', 'host.patch'))
+    git = lambda *a: subprocess.run(['git', '-C', str(REPO), *a], capture_output=True, text=True).stdout.strip()
+    if (REPO / 'VERSION').is_file(): shutil.copyfile(REPO / 'VERSION', src / 'VERSION')
+    elif (v := git('describe', '--tags')): (src / 'VERSION').write_text(v + '\n')
+    if re.fullmatch(r'[0-9a-f]{40}', h := git('rev-parse', 'HEAD')): (src / 'dm/android/tools/build_commit').write_text(h + '\n')   # build_stamp.py: the copy is no checkout
+    # git apply looks for a checkout around it and then passes over files outside it: none is to be found from here
+    bi.run(['git', 'apply', '--whitespace=nowarn', GEN2_PATCH], logs / 'android_gen2_patch.log', env=dict(env, GIT_CEILING_DIRECTORIES=str(src.resolve().parent)), cwd=src)
+    return src
+
+
+def build_host_gen2(ndk, cm, game_id, work, logs, env, out):
+    bdir, st = work / 'android_host_gen2', work / 'android_host_gen2/patch.sha256'
+    h = hashlib.sha256(GEN2_PATCH.read_bytes()).hexdigest()
+    if not st.is_file() or st.read_text().strip() != h: shutil.rmtree(bdir, ignore_errors=True)   # a file the patch no longer changes is older than its object
+    src = gen2_tree(work / 'gen2_src', logs, env)
+    bi.run([cm / 'cmake', '-G', 'Ninja', '-S', src / 'dm/android', '-B', bdir, f'-DCMAKE_MAKE_PROGRAM={cm / "ninja"}',
+            f'-DCMAKE_TOOLCHAIN_FILE={ndk / "build/cmake/android.toolchain.cmake"}', '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-29',
+            f'-DGAME={game_id}', f'-DPython3_EXECUTABLE={sys.executable}'], logs / 'android_gen2_cmake.log', env=env)
+    st.write_text(h + '\n')
+    bi.run([cm / 'ninja', '-C', bdir, 'dmhost_app'], logs / 'android_gen2_host.log', env=env)
+    so = gen2_name(out / f'libdmhost_{game_id}.so'); shutil.copyfile(bdir / so.name, so); return so
 
 
 def build_selftest(ndk, work, logs, env):
@@ -247,11 +278,13 @@ def build_shaders(sv, dirs, work, logs, env, g, dlc_roms=()):
 
 
 # ---------------- The library: the game's host, and the loader, VK_DRIVER_LIBS and the self test the APK is packed with ----------------
-# <data>/hosts/<title ID>/: the game's host, libdmhost_<title ID>.so, and meta.json (its name, version, display version, NSP folder and when it was built), whose name
+# <data>/hosts/<title ID>/: the game's host, libdmhost_<title ID>.so, the Snapdragon 8 Gen 2's, libdmhost8g2_<title ID>.so, and meta.json (its name, version, display version, NSP folder and when it was built), whose name
 # make_apk says. <data>/loader and <data>/selftest: those of the latest build, which do not depend on the game
 def library_add(gid, so, loader, selftest, meta):
     d = data_dir() / 'hosts' / gid; d.mkdir(parents=True, exist_ok=True)
-    tmp = d / f'.{so.name}.{os.getpid()}'; shutil.copyfile(so, tmp); os.replace(tmp, d / so.name)
+    for s in (so, gen2_name(so)):   # (the 8 Gen 2's host with it)
+        if s.is_file(): tmp = d / f'.{s.name}.{os.getpid()}'; shutil.copyfile(s, tmp); os.replace(tmp, d / s.name)
+        else: (d / s.name).unlink(missing_ok=True)
     tmp = d / f'meta.{os.getpid()}.json'; tmp.write_text(json.dumps(dict(meta, built=datetime.datetime.now().isoformat(timespec='seconds')), indent=1), encoding='utf-8')
     os.replace(tmp, d / 'meta.json')
     library_loader(loader, selftest)
@@ -260,7 +293,7 @@ def library_add(gid, so, loader, selftest, meta):
 def library_loader(loader, selftest):   # the loader, VK_DRIVER_LIBS and the self test of the latest build: they do not depend on the game
     lib = data_dir()
     (lib / 'loader').mkdir(exist_ok=True); shutil.copyfile(loader, lib / 'loader' / loader.name)
-    for f in driver_libs(loader.parent) + npu_module(loader.parent)[1:]: shutil.copyfile(f, lib / 'loader' / f.name)
+    for f in driver_libs(loader.parent) + npu_module(loader.parent)[1::2]: shutil.copyfile(f, lib / 'loader' / f.name)
     st = lib / 'selftest'; shutil.rmtree(st, ignore_errors=True); shutil.copytree(selftest, st)
 
 
@@ -300,8 +333,8 @@ def driver_libs(d):   # VK_DRIVER_LIBS in a folder: a library made before they w
     return [d / n for n in VK_DRIVER_LIBS if (d / n).is_file()]
 
 
-def npu_module(d):   # --npu-module for build_apk.py when the folder has NPU_MODULE (a library made before it was built has none: its APK goes without the NPU switch)
-    return ['--npu-module', d / NPU_MODULE] if (d / NPU_MODULE).is_file() else []
+def npu_module(d):   # --npu-module for build_apk.py for each of NPU_MODULES the folder has (a library made before one was built has none: its APK goes without that switch)
+    return [x for m in NPU_MODULES if (d / m).is_file() for x in ('--npu-module', d / m)]
 
 
 def library():   # {title ID: (host, meta)} of the hosts built on this computer
@@ -321,6 +354,22 @@ def core_version():   # the app's version: git describe of this checkout
     return (r.stdout.strip().removeprefix('v') or None) if r.returncode == 0 else None
 
 
+# The Turnip driver the APK carries (dm/third_party/turnip/build.sh: Mesa's release, built for Android's KGSL): built into the library once, and again when the build
+# script, its notice or its patches change (their hash in build.stamp). The launcher installs it on a Snapdragon 8 Gen 2 alone, whose profile makes it the default there
+# (DM_VK_DRIVER@ayn.kalama: Qualcomm's driver runs out of memory at Hyrule Field). A build that fails (no network for Mesa's release or Mako, no bison 3)
+# packs the APK without it, said in red: those phones then start on their own driver
+TURNIP = REPO / 'dm/third_party/turnip'
+def turnip_driver(logs, env):   # → the folder for build_apk.py --driver, or None
+    out = data_dir() / 'driver'; st = out / 'build.stamp'
+    stamp = hashlib.sha256(b''.join(p.read_bytes() for p in [TURNIP / 'build.sh', TURNIP / 'notice.py', *sorted(TURNIP.glob('patches/*.patch'))])).hexdigest()[:16]
+    if st.is_file() and st.read_text().strip() == stamp and all((out / f).is_file() for f in build_apk.DRIVER_FILES): return out
+    st.unlink(missing_ok=True)
+    if bi.run(['zsh', TURNIP / 'build.sh', data_dir() / 'turnip', out], logs / 'android_turnip.log', env=env, fatal=False):
+        say(f'[RED] the built-in Turnip driver was not built (its log: {logs / "android_turnip.log"}): the app goes without it, and the Snapdragon 8 Gen 2 handhelds start on their own driver')
+        return None
+    st.write_text(stamp + '\n'); return out
+
+
 def make_apk(sdk, logs, env):   # the app with the library's host → this run's own copy, which it installs; the library's nxnative.apk becomes the same app
     lib = data_dir(); hosts = library()
     loader, st = lib / 'loader' / 'libnxloader.so', lib / 'selftest'
@@ -330,9 +379,12 @@ def make_apk(sdk, logs, env):   # the app with the library's host → this run's
     # could get the other's half-written file (apksigner failed with "offset (16777216) > source size (0)")
     apk, own = lib / 'nxnative.apk', lib / f'nxnative.{os.getpid()}.apk'
     atexit.register(own.unlink, missing_ok=True)
+    drv = turnip_driver(logs, env)   # the built-in Turnip driver (LauncherDriver.BUILTIN), or None
     bi.run([sys.executable, REPO / 'dm/android/tools/build_apk.py', '--sdk', sdk, '--loader', loader, *[x for so, _ in hosts.values() for x in ('--so', so)],
+            *[x for so, _ in hosts.values() if gen2_name(so).is_file() for x in ('--so-gen2', gen2_name(so))],
             *[x for f in driver_libs(loader.parent) for x in ('--lib', f)], *npu_module(loader.parent), '--selftest', st, '--keystore', KEYSTORE, '-o', own,
             *(['--pack', lib / 'pack'] if (lib / 'pack/assets/version.txt').is_file() else []),   # the packing app's parts, when staged there (dm/android/ondevice/stage_pack.py)
+            *(['--driver', drv] if drv else []),
             *(['--version-name', v] if (v := core_version()) else [])], logs / 'android_apk.log', env=env)
     if own.is_file(): tmp = lib / f'.nxnative.{os.getpid()}.apk'; shutil.copyfile(own, tmp); os.replace(tmp, apk)   # whole or not at all, for anyone who takes it from there
     names = [m.get('name') or gid for gid, (_, m) in hosts.items()]

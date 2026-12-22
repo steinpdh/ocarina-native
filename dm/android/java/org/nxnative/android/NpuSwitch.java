@@ -6,6 +6,9 @@
 // else runs as root: the NPU runtime and the game reach the NPU as any app does once the device is there. The module refuses itself on anything but this DSP
 // still marked "no", and a kernel with other numbers refuses the module (kmi.py); the script's account is <files>/npu_switch/npu_on.log, copied with the
 // outcome to npu_switch.txt in the app's external folder.
+// An AYN Odin 2 Portal (Snapdragon 8 Gen 2, board platform kalama; its bootloader marks the same node "no") takes the module's own build for its 5.15 kernel
+// (assets/npu/ocn_cdsp_on_kalama.ko) and a script of its own (npu_on_kalama.sh), each copied under the one name the root helper's command uses. There FastRPC's device, /dev/adsprpc-smd, is there and open to apps with the
+// DSP off (the audio DSP's too), so the NPU is ready once the compute DSP's remoteproc runs.
 package org.nxnative.android;
 
 import android.content.Context;
@@ -21,15 +24,26 @@ import java.nio.charset.StandardCharsets;
 
 final class NpuSwitch {
     static final String PREF = "npu_switch";   // "1" in the app's preferences: the player agreed, and the launcher switches the NPU on after a restart
-    static final String DEV = "/dev/fastrpc-cdsp", MODULE = "ocn_cdsp_on.ko", SCRIPT = "npu_on.sh", LOG = "npu_on.log";
+    static final String DEV = "/dev/fastrpc-cdsp", MODULE = "ocn_cdsp_on.ko", MODULE_KALAMA = "ocn_cdsp_on_kalama.ko", SCRIPT = "npu_on.sh", SCRIPT_KALAMA = "npu_on_kalama.sh", LOG = "npu_on.log";
     static volatile boolean busy;
     static volatile String last;   // the last try's outcome in words, for the section's row (null: none yet in this process)
 
     /** The NPU can be used: its FastRPC device is there and open to apps */
-    static boolean ready() { File f = new File(DEV); return f.exists() && f.canRead() && f.canWrite(); }
-    /** The switch can be offered here: an AYN handheld on a Snapdragon 8 Elite whose root helper answers, with the module in this APK */
+    static boolean ready() {
+        if (LauncherNpu.kalama()) return cdspRunning() && new File("/dev/adsprpc-smd").canRead();
+        File f = new File(DEV); return f.exists() && f.canRead() && f.canWrite();
+    }
+    /** The compute DSP's remoteproc (its device-tree node's 32300000.remoteproc-cdsp) runs */
+    static boolean cdspRunning() {
+        File[] rs = new File("/sys/class/remoteproc").listFiles(); if (rs == null) return false;
+        for (File r : rs) if (read(new File(r, "name")).trim().equals("32300000.remoteproc-cdsp")) return read(new File(r, "state")).trim().equals("running");
+        return false;
+    }
+    /** This phone's build of the module, in the APK's assets/npu */
+    static String module() { return LauncherNpu.kalama() ? MODULE_KALAMA : MODULE; }
+    /** The switch can be offered here: an AYN handheld on a Snapdragon 8 Elite or 8 Gen 2 whose root helper answers, with the module in this APK */
     static boolean offered(Context c) { return LauncherNpu.device() && AutoTdp.ayn() && hasModule(c) && AutoTdp.available(); }
-    static boolean hasModule(Context c) { try (InputStream in = c.getAssets().open("npu/" + MODULE)) { return true; } catch (IOException e) { return false; } }
+    static boolean hasModule(Context c) { try (InputStream in = c.getAssets().open("npu/" + module())) { return true; } catch (IOException e) { return false; } }
     static boolean allowed(SharedPreferences app) { return "1".equals(app.getString(PREF, null)); }
     static File dir(Context c) { return new File(c.getFilesDir(), "npu_switch"); }
 
@@ -41,7 +55,7 @@ final class NpuSwitch {
         String why = null;
         try {
             File d = dir(c); d.mkdirs();
-            copy(c, "npu/" + MODULE, new File(d, MODULE)); copy(c, "npu/" + SCRIPT, new File(d, SCRIPT));
+            copy(c, "npu/" + module(), new File(d, MODULE)); copy(c, "npu/" + (LauncherNpu.kalama() ? SCRIPT_KALAMA : SCRIPT), new File(d, SCRIPT));
             File log = new File(d, LOG); log.delete();
             String p = d.getPath();
             if (!p.matches("[A-Za-z0-9_./-]+")) return why = "the app's folder has characters the root helper's command cannot take (" + p + ")";

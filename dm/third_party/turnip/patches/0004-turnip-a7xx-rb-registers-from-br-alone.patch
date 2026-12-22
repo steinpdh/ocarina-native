@@ -1,0 +1,65 @@
+turnip/a7xx: the RB's static registers are written by the render thread alone
+
+tu_init_hw sets the static registers from both command threads (BR and BV). The
+binning thread (BV) may not write the RB's registers at 0x8e00-0x8eff: on the
+Adreno 740 the kernel logs "CP: AHB bus error, CP_RL_ERROR_DETAILS_0:0x10008e07"
+(bit 28: a write; the register, RB_CCU_CNTL) and takes an interrupt for it, for
+every command buffer. With RB_CCU_CNTL written by BR alone the error names the
+next register of the block, 0x8e01. RB_CCU_CNTL and those of magic_raw go inside
+one CP_COND_REG_EXEC for BR; the values are the ones BR wrote before.
+
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2334,6 +2334,13 @@
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+ }
+ 
++/* The RB's registers outside the draw context, which BV may not write */
++static bool
++tu7_br_only_reg(uint32_t reg)
++{
++   return reg >= 0x8e00 && reg <= 0x8eff;
++}
++
+ template <chip CHIP>
+ static void
+ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+@@ -2356,12 +2363,28 @@
+       if (TU_DEBUG(NO_CONCURRENT_UNRESOLVES))
+          unresolve_mode = CONCURRENT_UNRESOLVE_MODE_DISABLED;
+ 
++      /* The binning thread (BV) may not write the RB's registers outside the
++       * draw context (0x8e00-0x8eff): the write is refused with an AHB bus
++       * error, which the kernel logs and takes an interrupt for, at least one
++       * for every command buffer. The render thread (BR) alone writes them,
++       * RB_CCU_CNTL here and those of magic_raw.
++       */
++      tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
++                             CP_COND_REG_EXEC_0_BR);
+       tu_cs_emit_regs(cs, RB_CCU_CNTL(A7XX,
+          .gmem_fast_clear_disable =
+            !dev->physical_device->info->props.has_gmem_fast_clear,
+          .concurrent_resolve_mode = resolve_mode,
+          .concurrent_unresolve_mode = unresolve_mode,
+       ));
++      for (size_t i = 0; i < ARRAY_SIZE(phys_dev->info->magic_raw); i++) {
++         auto magic_reg = phys_dev->info->magic_raw[i];
++         if (!magic_reg.reg)
++            break;
++         if (tu7_br_only_reg(magic_reg.reg))
++            tu_cs_emit_write_reg(cs, magic_reg.reg, magic_reg.value);
++      }
++      tu_cond_exec_end(cs);
+    }
+ 
+    for (size_t i = 0; i < ARRAY_SIZE(phys_dev->info->magic_raw); i++) {
+@@ -2369,6 +2392,9 @@
+       if (!magic_reg.reg)
+          break;
+ 
++      if (CHIP == A7XX && tu7_br_only_reg(magic_reg.reg))
++         continue;
++
+       uint32_t value = magic_reg.value;
+       switch(magic_reg.reg) {
+          case REG_A6XX_TPL1_DBG_ECO_CNTL:

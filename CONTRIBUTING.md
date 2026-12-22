@@ -57,7 +57,7 @@ device, its GPU driver and its Android version, and what was not run.
   The game's values go in its profile, not in the code. Fixed addresses run only on the build they were found in.
 - **The game as made.** A setting may change how the game is drawn or paced, never what is in it.
 - **No regressions.** A default never gets worse; a gain that costs something elsewhere becomes a setting, off by default.
-- **No drivers in the repository or the app:** players bring their own.
+- **No prebuilt drivers, and none of Qualcomm's:** the app carries only the Turnip it builds from Mesa's source (`dm/third_party/turnip`); players bring any other.
 - **English everywhere.** A log line that says something is wrong or unimplemented starts with `[RED] `.
 - **Commits** open with `area/component: summary`, then prose wrapped at about 72 columns.
 

@@ -1,0 +1,27 @@
+turnip/kgsl: let a context's power constraint apply to its submissions
+
+KGSL takes a power constraint on a context from userspace (KGSL_PROP_PWR_CONSTRAINT,
+for instance KGSL_CONSTRAINT_PWRLEVEL with KGSL_CONSTRAINT_PWR_MAX) and keeps it on the
+context, but applies it to a submission only when the context was made with
+KGSL_CONTEXT_PWR_CONSTRAINT or the submission carries KGSL_CMDBATCH_PWR_CONSTRAINT.
+Turnip made its contexts without the flag, so an application's constraint on its own
+contexts was taken and did nothing: the GPU's clock stayed the governor's. With the
+flag, a context without a constraint is submitted as before.
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index dcd675a..c1be352 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -53,7 +53,11 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+    struct kgsl_drawctxt_create req = {
+       .flags = KGSL_CONTEXT_SAVE_GMEM |
+               KGSL_CONTEXT_NO_GMEM_ALLOC |
+-              KGSL_CONTEXT_PREAMBLE,
++              KGSL_CONTEXT_PREAMBLE |
++              /* the context's power constraint (KGSL_PROP_PWR_CONSTRAINT), if
++               * one is set on it, applies to its submissions
++               */
++              KGSL_CONTEXT_PWR_CONSTRAINT,
+    };
+ 
+    int ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);

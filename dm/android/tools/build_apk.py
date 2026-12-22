@@ -2,12 +2,17 @@
 # from dm/android/java (javac, then d8), the self test in assets/selftest (the synthetic module of dm/android/tests/selftest_nso.py, rewritten with DM_TARGET=android),
 # page-aligned by zipalign, signed by apksigner.
 # Usage: build_apk.py --sdk <Android SDK> --loader <libnxloader.so> --so <libdmhost_<id>.so> [--so ...] --selftest <folder of main.patched.bin, main.fixups.tsv, ...>
-#   [--lib <lib*.so> ...] [--npu-module <ocn_cdsp_on.ko>] [--pack <folder>] --keystore <.jks> -o <out.apk> [--label <app name>] [--icon <icon.jpg or .png>]
+#   [--so-gen2 <libdmhost8g2_<id>.so> ...] [--lib <lib*.so> ...] [--npu-module <ocn_cdsp_on*.ko> ...] [--pack <folder>] [--driver <folder>] --keystore <.jks> -o <out.apk> [--label <app name>] [--icon <icon.jpg or .png>]
 #   [--build-tools 36.0.0] [--platform android-35] [--version-name <version>]
+# --so-gen2: a game's host for the Snapdragon 8 Gen 2 (dm/android/gen2), which the loader starts on that chip alone; its profile goes to assets/profile8g2/, which the
+#   launcher reads there. --so's host and assets/profile/ are every other phone's
 # --lib: another library for lib/arm64-v8a/: libadrenotools.so and its hooks libhook_impl.so and libmain_hook.so, which DM_VK_DRIVER opens a Vulkan driver of the
 #   player's through (dm/android/vk_driver.c)
-# --npu-module: the NPU switch's kernel module (ocn_cdsp_on.ko, built by dm/android/CMakeLists.txt) into assets/npu with its root script dm/android/npu/npu_on.sh:
-#   the launcher loads it on an Odin 3, as root through AYN's root helper, on the player's word (NpuSwitch.java)
+# --npu-module: the NPU switch's kernel module (ocn_cdsp_on.ko for the Odin 3, ocn_cdsp_on_kalama.ko for the Odin 2 Portal, built by dm/android/CMakeLists.txt)
+#   into assets/npu under its name, with its root script (dm/android/npu/npu_on.sh, npu_on_kalama.sh): the launcher loads its phone's, as root through AYN's root helper, on the
+#   player's word (NpuSwitch.java)
+# --driver: the Turnip driver this app carries (dm/third_party/turnip/build.sh's out folder: libvulkan_freedreno.so, meta.json, NOTICE.txt) into assets/driver/,
+#   which the launcher installs on a Snapdragon 8 Gen 2 as the GPU driver section's built-in package (LauncherDriver.java), that chip's default (its profile)
 # --pack: the packing app's parts, staged by dm/android/ondevice/stage_pack.py: its lib/ into lib/arm64-v8a/ (embedded Python, Capstone, the decoders, SPIRV-Tools, the
 #   translator) and its assets/ into assets/pack/ (Python's library, the tools, the fonts), with which the launcher prepares a game from the player's .nup
 #   (LauncherPrepare.java, PackService.java)
@@ -15,13 +20,14 @@
 # icon and name. NXNATIVE_ANDROID_PACKAGE gives a test build a package of its own, dev.ocarinanative.<what>, named "Ocarina Native <what>" under its icon and over
 # its game list, so no two apps on a phone share a name (DroidPlay's, which this app grew from, was on several before 2026-12-15). --label and --icon name it otherwise.
 # The keystore is made on first use (keytool, a debug key: alias nxnative, password "android"); keep it outside the repository.
-import argparse, glob, os, shutil, subprocess, sys, tempfile, zipfile
+import argparse, glob, os, re, shutil, subprocess, sys, tempfile, zipfile
 from xml.sax.saxutils import quoteattr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 APP_PACKAGE, APP_NAME = 'dev.ocarinanative', 'Ocarina Native'
+DRIVER_FILES = ('libvulkan_freedreno.so', 'meta.json', 'NOTICE.txt')   # --driver's folder, as assets/driver/ (LauncherDriver.BUILTIN_FILES)
 
 def package():   # the launcher app's package: Ocarina Native's, or a test build's own (NXNATIVE_ANDROID_PACKAGE, dev.ocarinanative.debug and the like)
     return os.environ.get('NXNATIVE_ANDROID_PACKAGE') or APP_PACKAGE
@@ -55,9 +61,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--sdk', required=True); ap.add_argument('--selftest', required=True, help='the self test module')
     ap.add_argument('--so', action='append', required=True, help='a game host, libdmhost_<title ID>.so (once per game)'); ap.add_argument('--loader', required=True, help='libnxloader.so')
+    ap.add_argument('--so-gen2', action='append', default=[], help="a game's Snapdragon 8 Gen 2 host, libdmhost8g2_<title ID>.so (dm/android/gen2)")
     ap.add_argument('--lib', action='append', default=[], help='another native library for lib/arm64-v8a/ (libadrenotools.so and its hooks)')
-    ap.add_argument('--npu-module', help='the NPU switch\'s kernel module, ocn_cdsp_on.ko (dm/android/CMakeLists.txt), for assets/npu with dm/android/npu/npu_on.sh')
+    ap.add_argument('--npu-module', action='append', default=[], help='an NPU switch\'s kernel module, ocn_cdsp_on*.ko (dm/android/CMakeLists.txt), for assets/npu with its dm/android/npu/npu_on*.sh')
     ap.add_argument('--pack', help="the packing app's parts (dm/android/ondevice/stage_pack.py's out dir): lib/ and assets/")
+    ap.add_argument('--driver', help="the built-in Turnip driver (dm/third_party/turnip/build.sh's out dir): libvulkan_freedreno.so, meta.json, NOTICE.txt")
     ap.add_argument('--keystore', required=True); ap.add_argument('-o', '--out', required=True)
     ap.add_argument('--label', help="the app's name in the launcher (default: Ocarina Native, app_label)"); ap.add_argument('--icon', help="the app's launcher icon: a JPEG or PNG (the game's icon.jpg)")
     ap.add_argument('--build-tools', default='36.0.0'); ap.add_argument('--platform', default='android-35')
@@ -66,9 +74,18 @@ def main():
     for so in a.so:
         n = os.path.basename(so)
         if not (n.startswith('libdmhost_') and n.endswith('.so')): sys.exit(f'--so must be a game host named libdmhost_<title ID>.so: {so}')
+    for so in a.so_gen2:
+        n = os.path.basename(so)
+        if not (n.startswith('libdmhost8g2_') and n.endswith('.so')): sys.exit(f'--so-gen2 must be a host named libdmhost8g2_<title ID>.so: {so}')
+        if n.replace('8g2_', '_', 1) not in {os.path.basename(x) for x in a.so}: sys.exit(f'--so-gen2 needs its game\'s --so too (the other phones\' host): {so}')
     for lib in a.lib:
         n = os.path.basename(lib)
-        if not (n.startswith('lib') and n.endswith('.so')) or n.startswith('libdmhost_') or n == 'libnxloader.so': sys.exit(f'--lib takes another lib<name>.so than a host or the loader: {lib}')
+        if not (n.startswith('lib') and n.endswith('.so')) or n.startswith('libdmhost') or n == 'libnxloader.so': sys.exit(f'--lib takes another lib<name>.so than a host or the loader: {lib}')
+    if a.driver:
+        for f in DRIVER_FILES:
+            if not os.path.isfile(os.path.join(a.driver, f)): sys.exit(f'--driver: no {f} in {a.driver} (dm/third_party/turnip/build.sh)')
+        with open(os.path.join(a.driver, DRIVER_FILES[0]), 'rb') as f: h = f.read(20)
+        if not (h[:4] == b'\x7fELF' and h[4] == 2 and h[5] == 1 and h[18] == 183 and h[19] == 0): sys.exit(f'--driver: {DRIVER_FILES[0]} is not a 64-bit ARM library')
     bt = os.path.join(a.sdk, 'build-tools', a.build_tools)
     jar = os.path.join(a.sdk, 'platforms', a.platform, 'android.jar')
     if not os.path.exists(a.keystore):
@@ -123,13 +140,20 @@ def main():
         with zipfile.ZipFile(base, 'a', zipfile.ZIP_DEFLATED) as z:
             z.write(os.path.join(d, 'classes.dex'), 'classes.dex')
             native(z, a.loader, 'libnxloader.so')
-            for so in sorted(set(a.so)):
+            for so in sorted(set(a.so)) + sorted(set(a.so_gen2)):
                 native(z, so, os.path.basename(so))
                 with open(so, 'rb') as f: prof = profile_text(f.read())
-                if prof is not None: z.writestr(f'assets/profile/{os.path.basename(so)[len("libdmhost_"):-len(".so")].upper()}.txt', prof)
+                kind, gid = os.path.basename(so)[len('libdmhost'):-len('.so')].split('_', 1)   # '' or '8g2'
+                if prof is not None: z.writestr(f'assets/profile{kind}/{gid.upper()}.txt', prof)
             for lib in sorted(set(a.lib), key=os.path.basename): native(z, lib, os.path.basename(lib))
             if a.npu_module:   # the launcher loads it as root on the player's word (NpuSwitch.java): assets, not lib/ (it is no library the app maps)
-                z.write(a.npu_module, 'assets/npu/ocn_cdsp_on.ko'); z.write(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'npu', 'npu_on.sh'), 'assets/npu/npu_on.sh')
+                for m in sorted(set(a.npu_module), key=os.path.basename):
+                    if not re.fullmatch(r'ocn_cdsp_on(_[a-z0-9]+)?\.ko', os.path.basename(m)): sys.exit(f'--npu-module takes ocn_cdsp_on*.ko: {m}')
+                    z.write(m, 'assets/npu/' + os.path.basename(m))
+                    sh = 'npu_on' + os.path.basename(m)[len('ocn_cdsp_on'):-len('.ko')] + '.sh'   # npu_on.sh, npu_on_kalama.sh
+                    z.write(os.path.join(HERE, '..', 'npu', sh), 'assets/npu/' + sh)
+            if a.driver:   # installed by the launcher into the drivers folder (LauncherDriver.java): assets, not lib/ (the host opens it through libadrenotools)
+                for f in DRIVER_FILES: z.write(os.path.join(a.driver, f), 'assets/driver/' + f)
             n = 0
             for f in sorted(os.listdir(a.selftest)):
                 if f.startswith('main.'): z.write(os.path.join(a.selftest, f), f'assets/selftest/{f}'); n += 1

@@ -78,6 +78,10 @@ DM_FAST_CORES=1
 # and the same memory (the maps come from the game's own render target pool) either way. =0 the game's own handheld maps; =2 3072 px: on the Portal the
 # same GPU time in the field, 0.5 ms more at the castle and Kokiri Forest's slowest frames 1.3 ms slower (2026-12-09, the game note)
 DM_SHADOW_TIER=1
+# DM_LANGUAGES: the game's languages, the codes it takes from nn::oe::GetDesiredLanguage (DM_LANG), for the launcher's Game language row: a .nup carries no
+# control data, whose language flags give the row otherwise. One message archive each in its RomFS; on the Odin 3 (2026-12-20) de, es-419 and zh-Hant opened
+# their own, and pt, which it has none of, fell back to British English
+DM_LANGUAGES=en-US,en-GB,ja,fr,de,es-419,es,it,nl,fr-CA,ru,ko,zh-Hant,zh-Hans,pt-BR
 # DM_OPMODE=0: handheld, the game's 1920x1080 output, the Odin 3's own screen rows; the launcher has no console-mode row for this game (2026-12-01: the
 # output is the screen's 1080 rows and the 3D size a share of them). Console mode drew 2048x1152 into a 2560x1440 frame buffer that the app then shrank to the screen
 DM_OPMODE=0
@@ -97,3 +101,8 @@ DM_RENDER_SIZES=1707x960:1.18519,1440x810:1.0,1280x720:0.88889,960x540:0.66667
 DM_RENDER_LEVELS=810,768,720,672,630,576,540,480
 DM_OUTPUT_HEIGHT=1080
 DM_ANTIALIAS=game
+# Devices (LauncherSupport.java): a KEY@<device>=VALUE line is the launcher's alone. <device> is the maker and board platform Android reports, in lower case
+# (ro.product.manufacturer.ro.board.platform: ayn.sun). DM_SUPPORT: what the game screen says of this device. supported: tested here, its defaults measured here:
+# AYN's Snapdragon 8 Elite handhelds, the Odin 3 and Odin 3 Portal (sun). Any other device: not tested, said so, still playable.
+DM_SUPPORT@ayn.sun=supported
+DM_SUPPORT_NAME@ayn.sun=AYN Odin 3 and Odin 3 Portal

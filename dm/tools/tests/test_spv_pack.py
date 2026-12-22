@@ -73,6 +73,20 @@ class SpvPack(unittest.TestCase):
         with open(pack, 'rb') as f: self.assertNotEqual(f.read(pp.SPK_HEAD), old)   # the install's same-file check reads the first MiB
         self.assertEqual(self.read(pack, first)[1], [f'{first} 8 {fnv(b"changed!")} 1'])
 
+    def test_steady_writes_make_the_same_pack(self):   # OCN_STEADY_WRITES=1 (a Snapdragon 8 Gen 2's Prepare): it waits for the storage in between, and nothing else changes
+        import unittest.mock as mock
+        plain = pp.pack_spv_store(self.spv, self.tmp / 'plain.pack').read_bytes()
+        game, work = self.tmp / 'game', self.tmp / 'work'; game.mkdir(); work.mkdir()
+        with mock.patch.object(pp, 'STEADY', 10000), mock.patch.object(pp.os, 'fsync', wraps=os.fsync) as one, mock.patch.object(pp.os, 'sync') as every:
+            pp.pack_spv_store(self.spv, game / pp.SPV_PACK); pp.seed_spv(game, work, print)
+            self.assertEqual((one.call_count, every.call_count), (0, 0))   # not asked for: as ever
+            (game / pp.SPV_PACK).unlink(); shutil.rmtree(work / 'spv')
+            with mock.patch.dict(os.environ, OCN_STEADY_WRITES='1'):
+                self.assertEqual(pp.pack_spv_store(self.spv, game / pp.SPV_PACK).read_bytes(), plain)
+                self.assertGreater(one.call_count, 10)
+                self.assertEqual(pp.seed_spv(game, work, print), len(self.files)); self.assertGreater(every.call_count, 10)
+        self.assertEqual({f.name: f.read_bytes() for f in (work / 'spv').iterdir()}, self.files)
+
     def test_not_a_pack(self):
         self.assertEqual(self.read(self.tmp / 'missing.pack')[0], 'open 0: ')
         bad = self.tmp / 'bad.pack'; bad.write_bytes(b'PK\x03\x04' + bytes(100))

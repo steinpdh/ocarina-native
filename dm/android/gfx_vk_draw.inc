@@ -557,60 +557,6 @@ static void cb_ext_pick(vshader *s, const uint32_t *scan, const uint32_t *rext) 
         s->cb[i].ext = e;
     }
 }
-// the Private pointer type to pointee t: an existing one, else a new id (listed in np to be declared)
-static uint32_t priv_ptr(uint32_t t, uint32_t bound, const uint32_t *pst, const uint32_t *ppt, uint32_t *privp, uint32_t *nb, uint32_t np[][2], int *nnp) {
-    if (t >= bound) return 0;
-    if (privp[t]) return privp[t];
-    for (uint32_t q = 0; q < bound; q++) if (pst[q] == 6 && ppt[q] == t) return privp[t] = q;
-    if (*nnp >= 32) return 0;
-    privp[t] = (*nb)++; np[*nnp][0] = t; np[(*nnp)++][1] = privp[t];
-    return privp[t];
-}
-// w with its Input variables at the locations in miss made Private, initialized to zero (OpConstantNull); NULL if it cannot be done
-static uint32_t *spv_drop_inputs(const uint32_t *w, size_t n, uint32_t miss, size_t *on) {
-    uint32_t bound = w[3]; size_t cap = n + 2048; uint32_t *o = malloc(cap * 4);   // what is inserted (pointer types, zeros, variables) is at most 32 x 12 words
-    int32_t *loc = malloc(bound * 4); uint32_t *pst = calloc(bound, 4), *ppt = calloc(bound, 4), *privp = calloc(bound, 4), *nullc = calloc(bound, 4); uint8_t *der = calloc(bound, 1);
-    uint32_t *res = NULL, nb = bound; size_t k = 0;
-    uint32_t np[32][2]; int nnp = 0, nvar = 0; uint32_t vars[32][2];   // new Private pointer types {pointee, id}; the variables {id, pointee}
-    if (!o || !loc || !pst || !ppt || !privp || !nullc || !der) goto done;
-    for (uint32_t i = 0; i < bound; i++) loc[i] = -1;
-    for (size_t i = 5; i < n; ) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff; if (!len || i + len > n) goto done;
-        if (op == 71 && len >= 4 && w[i + 2] == 30 && w[i + 1] < bound) loc[w[i + 1]] = (int32_t)w[i + 3];
-        if (op == 32 && len == 4 && w[i + 1] < bound) { pst[w[i + 1]] = w[i + 2]; ppt[w[i + 1]] = w[i + 3]; }   // OpTypePointer id storage pointee
-        i += len; }
-    for (size_t i = 5; i < n; ) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
-        if (op == 59 && len >= 4 && w[i + 3] == 1 && w[i + 2] < bound && w[i + 1] < bound && loc[w[i + 2]] >= 0 && loc[w[i + 2]] < 32 && (miss >> loc[w[i + 2]] & 1) && nvar < 32) {
-            uint32_t t = ppt[w[i + 1]]; if (!priv_ptr(t, bound, pst, ppt, privp, &nb, np, &nnp)) goto done;
-            der[w[i + 2]] = 1; vars[nvar][0] = w[i + 2]; vars[nvar++][1] = t; if (t < bound && !nullc[t]) nullc[t] = nb++; }
-        if ((op == 65 || op == 66) && len >= 4 && w[i + 3] < bound && der[w[i + 3]] && w[i + 2] < bound && w[i + 1] < bound) {   // access chains into them
-            der[w[i + 2]] = 1; if (!priv_ptr(ppt[w[i + 1]], bound, pst, ppt, privp, &nb, np, &nnp)) goto done; }
-        i += len; }
-    if (!nvar) goto done;
-    memcpy(o, w, 20); k = 5; int glob = 0;
-    for (size_t i = 5; i < n; ) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
-        if (k + len + 512 > cap) goto done;
-        if (op == 15) {   // OpEntryPoint model id "name" interface...: the variables leave the interface
-            size_t s = i + 3; while (s < i + len) { uint32_t x = w[s++]; if (!(x & 0xff) || !(x & 0xff00) || !(x & 0xff0000) || !(x & 0xff000000)) break; }
-            size_t at = k; memcpy(o + k, w + i, (s - i) * 4); k += s - i;
-            for (size_t q = s; q < i + len; q++) if (!(w[q] < bound && der[w[q]])) o[k++] = w[q];
-            o[at] = (uint32_t)((k - at) << 16) | op; i += len; continue; }
-        if ((op == 71 || op == 72) && w[i + 1] < bound && der[w[i + 1]]) { i += len; continue; }   // their decorations
-        if (op == 59 && w[i + 2] < bound && der[w[i + 2]]) { i += len; continue; }   // declared again below
-        if (op == 54 && !glob) {   // before the first function: the pointer types, the zeros and the variables
-            glob = 1;
-            for (int q = 0; q < nnp; q++) { o[k++] = 4u << 16 | 32; o[k++] = np[q][1]; o[k++] = 6; o[k++] = np[q][0]; }
-            for (uint32_t t = 0; t < bound; t++) if (nullc[t]) { o[k++] = 3u << 16 | 46; o[k++] = t; o[k++] = nullc[t]; }
-            for (int q = 0; q < nvar; q++) { o[k++] = 5u << 16 | 59; o[k++] = privp[vars[q][1]]; o[k++] = vars[q][0]; o[k++] = 6; o[k++] = nullc[vars[q][1]]; }
-        }
-        memcpy(o + k, w + i, len * 4);
-        if ((op == 65 || op == 66) && w[i + 3] < bound && der[w[i + 3]] && w[i + 1] < bound) o[k + 1] = privp[ppt[w[i + 1]]];
-        k += len; i += len;
-    }
-    o[3] = nb; res = o; o = NULL; *on = k;
-done:
-    free(o); free(loc); free(pst); free(ppt); free(privp); free(nullc); free(der);
-    return res;
-}
 // The module with each 32 lanes of a wider subgroup one warp (spv_wide.h), in *out (to free); 0 when it needs nothing: a subgroup of 32 lanes, a stage that runs
 // no subgroup operations (spv_limits'), or a module that uses none; 0 too for a stage spv_wide leaves (SPV_WIDE_STAGES: not fragment or compute), which the log
 // names once. DM_SPV_WIDE=0 (env.txt): modules as translated; DM_SPV_WIDE_CS=0: compute modules as translated
@@ -1109,7 +1055,7 @@ static lmod *ps_variant(vshader *s, uint32_t miss) {
     for (int i = 0; i < s->nvar; i++) if (s->var[i].miss == miss) return s->var[i].m;
     char p[700]; snprintf(p, sizeof p, "%s/%s.spv", g_spv_dir, s->key);
     lmod *m = lm_new(p, miss, s->bmap, NULL);
-    LOG("[vk] fragment shader %s: inputs at locations %#x are written by no earlier stage of a pipeline: a variant reads them as zero%s", s->key, miss, m ? "" : " [RED] (variant failed: the pipeline keeps the shader as it is)");
+    LOG("[vk] fragment shader %s: inputs at locations %#x are written by no earlier stage of a pipeline: a variant reads them as (0,0,0,1)%s", s->key, miss, m ? "" : " [RED] (variant failed: the pipeline keeps the shader as it is)");
     if (!m) m = s->mod;
     if (s->nvar < 4) { s->var[s->nvar].miss = miss; s->var[s->nvar++].m = m; }
     return m;

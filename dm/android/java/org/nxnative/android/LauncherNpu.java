@@ -5,7 +5,7 @@
 //   one tap away there, Read the license: the archive's own LICENSE.pdf, fetched alone by byte ranges and checked against its SHA-256 pinned below, the very text the
 //   download installs beside the libraries; since 2026-12-16, instead of a license dialog of its own after the download). Each archive is checked against its SHA-256 pinned below, and each of the six libraries taken from them against its own (npu_rt.c pins the same and
 //   takes a file only at its pinned size), into <files>/npu, the app's own storage. Remove deletes the folder (with the compiled networks npu_rt.c keeps there).
-//   Only on a Snapdragon 8 Elite (board platform sun: its NPU is Hexagon V79, the one skel and stub pinned), and only for a game whose upscaler the host can replace
+//   Only on a Snapdragon 8 Elite (board platform sun: its NPU is Hexagon V79) or 8 Gen 2 (kalama: V73), each with its skel and stub pinned, and only for a game whose upscaler the host can replace
 //   (its defaults carry DM_VK_UPSCALER). The NPU's device, /dev/fastrpc-cdsp, is said when missing: the game's upscaler then runs on the GPU.
 //   On an AYN Odin 3, which boots with the NPU off, the NPU switch's row below offers to switch it on (NpuSwitch.java), and Play does it after a restart.
 //   The first Play on a phone and game it can serve offers all of it at once (offer, below).
@@ -48,13 +48,15 @@ final class LauncherNpu {
         {"https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/2.53.0/qnn-runtime-2.53.0.aar", "84395958",
          "19145be81c2a0d9d067a8b9570dbda29686946757f482337cff25fd8126bccb7"},
     };
-    // The libraries: archive, entry, size, SHA-256 (npu_rt.c k_npu_files)
+    // The libraries: archive, entry, size, SHA-256 (npu_rt.c k_npu_files), and the one board platform a DSP generation's skel and stub are for (forHere)
     static final String[][] FILES = {
         {"0", "jni/arm64-v8a/libonnxruntime.so", "19011816", "d8a6a6a0a3557ea0c443b485da8832eefe4f00032025f051128e6ae693ab0995"},
         {"1", "jni/arm64-v8a/libQnnHtp.so", "5124472", "327c4d8d0fde344f179e01a45d5f1a87ceb8b2781dc832ee40a16b00ad6354a3"},
         {"1", "jni/arm64-v8a/libQnnHtpPrepare.so", "91626448", "76c4c6aebd2a8b2d1b124c883204fec671eb3b8294a9efe95f47b60198a54757"},
-        {"1", "jni/arm64-v8a/libQnnHtpV79Skel.so", "20689620", "d367934aa9342ac617e2b7d835be60fd24c5742d8a33dca4e5405260577600d4"},
-        {"1", "jni/arm64-v8a/libQnnHtpV79Stub.so", "816224", "857c2ee1ffc341c92284a4247f0259b1a6179fd6cc62d680266368c49589ed7e"},
+        {"1", "jni/arm64-v8a/libQnnHtpV79Skel.so", "20689620", "d367934aa9342ac617e2b7d835be60fd24c5742d8a33dca4e5405260577600d4", "sun"},
+        {"1", "jni/arm64-v8a/libQnnHtpV79Stub.so", "816224", "857c2ee1ffc341c92284a4247f0259b1a6179fd6cc62d680266368c49589ed7e", "sun"},
+        {"1", "jni/arm64-v8a/libQnnHtpV73Skel.so", "20852764", "ca2a2b232060b49d521db80ec76ab32bb8e3485975ae4e1858f6fc4bc3985e9c", "kalama"},
+        {"1", "jni/arm64-v8a/libQnnHtpV73Stub.so", "816224", "7398b503abec7f3d8b835cdb06787c8e253b7e6527ed1926d7a5bcd969ac27cb", "kalama"},
         {"1", "jni/arm64-v8a/libQnnSystem.so", "4319464", "edb7a38e50fb1351aa45a21150bf7b21f04ee9ff1276d4e420c23d5462141de3"},
     };
     static final String LICENSE = "qnn-runtime-LICENSE.pdf", NOTICE = "qnn-runtime-NOTICE.txt";   // kept beside the libraries
@@ -72,13 +74,15 @@ final class LauncherNpu {
     static String platform() {   // ro.board.platform: sun on a Snapdragon 8 Elite (the Odin 3's CQ8725S too)
         try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, "ro.board.platform"); } catch (Exception e) { return ""; }
     }
-    static boolean device() { return "sun".equals(platform()); }
+    static boolean device() { return "sun".equals(platform()) || kalama(); }
+    static boolean forHere(String[] f) { return f.length < 5 || f[4].equals(platform()); }   // a library this phone's NPU takes
+    static boolean kalama() { return "kalama".equals(platform()); }   // a Snapdragon 8 Gen 2 (the Odin 2 Portal's QCS8550): Hexagon V73, its skel and stub; its own host (loader.c)
     boolean forGame(Launcher.Game g, java.util.Map<String, String> defaults) { return device() && defaults.containsKey("DM_VK_UPSCALER"); }
     boolean installed() {
-        for (String[] f : FILES) { File x = new File(dir(), name(f[1])); if (!x.isFile() || x.length() != Long.parseLong(f[2])) return false; }
+        for (String[] f : FILES) { if (!forHere(f)) continue; File x = new File(dir(), name(f[1])); if (!x.isFile() || x.length() != Long.parseLong(f[2])) return false; }
         return true;
     }
-    static boolean npuOn() { return new File("/dev/fastrpc-cdsp").exists(); }
+    static boolean npuOn() { return kalama() ? NpuSwitch.cdspRunning() : new File("/dev/fastrpc-cdsp").exists(); }   // (a Snapdragon 8 Gen 2: its DSP's remoteproc runs)
     // The game's shaders hold the network's NPU parts (<key>.npu.json beside them in spv.over, cut by spv_npu_split.py at translation or the install): a game packed before that runs
     // the network whole on the GPU with the toggle on (gfx_vk_npu.inc, "has no parts in the shaders' overlay"), as the Portal's, packed 2026-12-04, did on 2026-12-12
     static boolean hasParts(Launcher.Game g) {
@@ -135,6 +139,7 @@ final class LauncherNpu {
     static final String OFFERED = "npu_offered";   // "1" in the app's preferences: asked once
     boolean offer(final Launcher.Game g, final Runnable go) {
         if (busy || installed() || l.app.contains(OFFERED) || l.envFile.containsKey("DM_VK_NPU") || !forGame(g, l.defaults) || !hasParts(g)) return false;
+        if (!"game".equals(l.chosen.get("DM_VK_UPSCALER"))) return false;   // another upscaler chosen (an 8 Gen 2's FSR 1 by default): the NPU would have nothing to do. Offered at a Play with the game's upscaler instead
         final boolean sw = !npuOn() && NpuSwitch.offered(l);
         if (!npuOn() && !sw) return false;
         l.app.edit().putString(OFFERED, "1").apply();
@@ -412,7 +417,7 @@ final class LauncherNpu {
             try {
                 for (int i = 0; i < ARCHIVES.length; i++)
                     try (ZipFile z = new ZipFile(new File(tmp, i + ".aar"))) {
-                        for (String[] f : FILES) if (Integer.parseInt(f[0]) == i) extract(z, f[1], new File(d, name(f[1])), Long.parseLong(f[2]), f[3]);
+                        for (String[] f : FILES) if (forHere(f) && Integer.parseInt(f[0]) == i) extract(z, f[1], new File(d, name(f[1])), Long.parseLong(f[2]), f[3]);
                     }
                 for (String n : new String[] {LICENSE, NOTICE}) if (!new File(tmp, n).renameTo(new File(d, n))) throw new IOException(n + ": not kept");
             } catch (IOException e) { err = e.getMessage(); }

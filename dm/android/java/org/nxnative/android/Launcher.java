@@ -1,5 +1,5 @@
 // The launcher: the app's entry activity. First the games on the phone, then a game's settings screen (docs/android.md lists the settings), then the game.
-//   Games: <external files>/games/<title ID>/, copied by scripts/build_android_from_nsp.py (icon.jpg and control.nacp give the icon, name and version; game.json the name without them). The APK carries a
+//   Games: <external files>/games/<title ID>/, copied by scripts/build_android_from_nsp.py (control.nacp gives the name and version, game.json the name without it; icon.jpg the picture only in a build with another app icon). The APK carries a
 //   host per game packed on the computer, lib/arm64-v8a/libdmhost_<title ID>.so: a folder whose host this APK lacks is listed as needing an app update.
 //   Settings: the host's settings for that game, grouped into Game and Controls. Play writes the choices to the game's launcher.txt (KEY=VALUE per line) and starts the
 //   GameActivity with the game's title ID (intent extra "game", read by loader.c), which reads that file after env.txt without overriding it (front_android.c
@@ -82,6 +82,7 @@ public class Launcher extends Activity {
     Game game;   // the one whose settings are shown
     final List<Setting> settings = new ArrayList<>();
     LauncherSaves saves; LauncherRemove remove; LauncherNpu npu; LauncherDriver driver; LauncherPrepare prepare;
+    LauncherSupport support;   // what the game screen says of this device, and its own defaults from the profile (LauncherSupport.java)
     ScrollView settingsScroll;   // the settings panel's, for a redraw that keeps its place (LauncherNpu.redraw)
     // Rows kept in the code but not offered (since 2026-12-16): CPU/GPU AutoTDP for AYN devices (DM_AUTOTDP: the clock handling it competed with has
     // changed a lot and works well; to be measured afresh before it comes back), and the touch controls' size, inset and height (DM_PAD_SCALE / INSET / RAISE: the app
@@ -155,6 +156,20 @@ public class Launcher extends Activity {
     static final int INK = 0xFF0B0B0C, PANEL = 0xC7141416, LIFT = 0xFF1D1D20, SEG = 0xFF2A2A2E, LINE = 0x14FFFFFF;
     static final int TEXT = 0xFFF4F4F5, TEXT2 = 0xFFA1A1AA, CREAM = 0xFFFDF3DC, READY = 0xFF3DDC84, BUILD = 0xFFF5B82E;
 
+    // A screen of the launcher, with the app's version (build_apk.py --version-name: the git tag) small in the lower left corner, inside the screens' own edge of 24 dp
+    void screen(View v) {
+        android.widget.FrameLayout f = new android.widget.FrameLayout(this); f.setBackgroundColor(INK);
+        f.addView(v, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        String ver = null;
+        try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (android.content.pm.PackageManager.NameNotFoundException e) { Log.w(TAG, "launcher: no version: " + e); }
+        if (ver != null) {
+            TextView t = text("v" + ver, 11, TEXT2, 400); t.setAlpha(0.7f); t.setFontFeatureSettings("tnum");
+            android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.LEFT); lp.leftMargin = px(40); lp.bottomMargin = px(6);
+            f.addView(t, lp);
+        }
+        setContentView(f);
+    }
+
     void showGames() {
         game = null;
         if (prepare.active()) { prepare.show(); return; }   // a Prepare begun on this phone and not finished (LauncherPrepare)
@@ -186,7 +201,8 @@ public class Launcher extends Activity {
             LinearLayout empty = new LinearLayout(this); empty.setOrientation(LinearLayout.VERTICAL); empty.setGravity(Gravity.CENTER_VERTICAL);
             TextView h = text("No games on this phone yet", 22, TEXT, 700); h.setLetterSpacing(-0.02f); empty.addView(h);
             TextView t = text("Pick your own copy of the game, a .nup file on this phone: the phone prepares the game from it, with no computer.", 14, TEXT2, 400);
-            t.setPadding(0, px(8), 0, px(20)); t.setLineSpacing(0, 1.3f); t.setMaxWidth(px(440)); empty.addView(t);
+            t.setPadding(0, px(8), 0, px(8)); t.setLineSpacing(0, 1.3f); t.setMaxWidth(px(440)); empty.addView(t);
+            View sup = new LauncherSupport(anyProfileKeys()).badge(this); sup.setPadding(0, px(4), 0, px(16)); empty.addView(sup);   // before a .nup is picked: whether this device is tested
             TextView add = pill("Pick your game's .nup", CREAM, INK);
             add.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { prepare.pick(); } });
             empty.addView(add, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(44)));
@@ -206,7 +222,7 @@ public class Launcher extends Activity {
             }
             hs.addView(row); root.addView(hs, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         }
-        setContentView(root);
+        screen(root);
     }
 
     View tile(final Game g, int cover) {
@@ -236,11 +252,13 @@ public class Launcher extends Activity {
         game = g;
         prefs = getSharedPreferences("launcher_" + g.id, MODE_PRIVATE);
         defaults = readKeys(new File(g.dir, "defaults.txt")); defaults.putAll(profileKeys(g.id));   // this app's own profile over the copy from when the files were pushed
+        support = new LauncherSupport(defaults);   // the profile's device lines out of defaults, this device's own defaults over the profile's (a player's choice in prefs stays)
+        if (LauncherNpu.kalama()) driver.installBuiltIn();   // the driver this app carries for the 8 Gen 2, as a package the GPU driver section lists (a device line makes it the default there)
         settings.clear(); chosen.clear();
         define(g.nacp);
         mergePanel(g);
         for (Setting s : settings) chosen.put(s.key, LauncherDriver.kept(s, nearest(s, prefs.getString(s.key, s.def))));
-        setContentView(build(g));
+        screen(build(g));
     }
 
     // What the game's in-game menu chose last (GameMenu.java, written by front_android.c panel_write into the game folder's panel.txt) becomes this screen's choice, and the
@@ -262,17 +280,24 @@ public class Launcher extends Activity {
         e.apply(); if (!f.delete()) Log.w(TAG, "panel.txt not removed");
     }
 
+    // The Game language row's languages: the control data's SupportedLanguageFlag; a game without control data (a Switch 2 .nup carries none) has them in the
+    // profile's DM_LANGUAGES instead, the codes it takes from nn::oe::GetDesiredLanguage. Without either there is no row and the game gets defaults.txt's DM_LANG
+    static List<String[]> languages(byte[] nacp, String listed) {
+        int flags = nacp != null && nacp.length >= 0x3030 ? (nacp[0x302C] & 0xFF) | (nacp[0x302D] & 0xFF) << 8 | (nacp[0x302E] & 0xFF) << 16 | (nacp[0x302F] & 0xFF) << 24 : 0;
+        List<String> codes = flags == 0 && listed != null ? java.util.Arrays.asList(listed.trim().split("\\s*,\\s*")) : null;
+        List<String[]> langs = new ArrayList<>();
+        for (int i = 0; i < LANGUAGES.length; i++) if (codes != null ? codes.contains(LANGUAGES[i][0]) : (flags >> i & 1) != 0) langs.add(LANGUAGES[i]);
+        return langs;
+    }
     void define(byte[] nacp) {
         Setting s;
         // No Console mode row: the profile's android_defaults.txt fixes the mode (DM_OPMODE=0: handheld, the screen's own 1080 rows)
-        List<String[]> langs = new ArrayList<>();
-        int flags = nacp != null && nacp.length >= 0x3030 ? (nacp[0x302C] & 0xFF) | (nacp[0x302D] & 0xFF) << 8 | (nacp[0x302E] & 0xFF) << 16 | (nacp[0x302F] & 0xFF) << 24 : 0;
-        for (int i = 0; i < LANGUAGES.length; i++) if ((flags >> i & 1) != 0) langs.add(LANGUAGES[i]);
+        List<String[]> langs = languages(nacp, defaults.get("DM_LANGUAGES"));
         if (langs.size() > 1) {
-            s = new Setting("DM_LANG", "choice", "Game", "Game language", null);
+            s = new Setting("DM_LANG", "choice", "Game", "Game language", "The language of the game's text.");
             s.values = new String[langs.size()]; s.labels = new String[langs.size()];
             for (int i = 0; i < langs.size(); i++) { s.values[i] = langs.get(i)[0]; s.labels[i] = langs.get(i)[1]; }
-            s.def = defaults.containsKey("DM_LANG") ? defaults.get("DM_LANG") : (flags & 1) != 0 ? "en-US" : s.values[0]; settings.add(s);
+            s.def = defaults.containsKey("DM_LANG") ? defaults.get("DM_LANG") : indexOf(s.values, "en-US") >= 0 ? "en-US" : s.values[0]; settings.add(s);
         }
         byte[] fx = readAll(new File(game.dir, "code/main.fixups.tsv"));   // the rewriter marks a build with a render-scale stub (patch_nso.py RENDER_SCALE n: it takes scales up to n)
         int scaleMax = renderScaleMax(fx);
@@ -408,9 +433,9 @@ public class Launcher extends Activity {
 
     View build(Game g) {
         android.widget.FrameLayout root = new android.widget.FrameLayout(this); root.setBackgroundColor(INK);
-        // the game's colours washed over the ground: its icon (else the app's ocarina) shrunk to a few pixels and spread out, fading into ink on the right
-        Bitmap bm = BitmapFactory.decodeFile(new File(g.dir, "icon.jpg").getPath());
-        if (bm == null) bm = ocarina();
+        // the picture's colours washed over the ground: the app's ocarina (else the game's icon) shrunk to a few pixels and spread out, fading into ink on the right
+        Bitmap bm = ocarina();
+        if (bm == null) bm = BitmapFactory.decodeFile(new File(g.dir, "icon.jpg").getPath());
         if (bm != null) {
             ImageView wash = new ImageView(this); android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(getResources(), Bitmap.createScaledBitmap(bm, 12, 12, true));
             bd.setFilterBitmap(true); wash.setImageDrawable(bd); wash.setScaleType(ImageView.ScaleType.FIT_XY); wash.setAlpha(0.32f);
@@ -424,6 +449,7 @@ public class Launcher extends Activity {
         left.addView(art(g, 20), new LinearLayout.LayoutParams(px(112), px(112)));
         TextView name = text(g.name, 26, TEXT, 700); name.setLetterSpacing(-0.02f); name.setLineSpacing(0, 1.05f); name.setPadding(0, px(16), 0, px(6)); left.addView(name);
         TextView meta = text((g.version != null ? g.version + " · " : "") + String.format(Locale.ROOT, "%.1f GB", g.bytes / 1073741824.0), 12, TEXT2, 400); meta.setFontFeatureSettings("tnum"); left.addView(meta);
+        left.addView(support.badge(this));   // supported, experimental or not tested here, the details on a tap (LauncherSupport)
         TextView play = pill("Play", CREAM, INK); play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16); play.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         play.setCompoundDrawablesRelative(glyph(new float[] {4.5f, 2.5f, 13, 8, 4.5f, 13.5f}, INK, true), null, null, null); play.setCompoundDrawablePadding(px(10));
         play.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { play(); } }); press(play);
@@ -753,16 +779,16 @@ public class Launcher extends Activity {
         if (!fill) { d.getPaint().setStyle(android.graphics.Paint.Style.STROKE); d.getPaint().setStrokeWidth(1.6f); d.getPaint().setStrokeCap(android.graphics.Paint.Cap.ROUND); d.getPaint().setStrokeJoin(android.graphics.Paint.Join.ROUND); }
         d.setBounds(0, 0, px(16), px(16)); return d;
     }
-    // The game's icon, rounded, with a hairline edge. A .nup need not carry one (a packer may leave the control data out, as the one this app was made with did):
-    // then the app's ocarina on the icon's cream, and the game's name on a tile only in a build with an icon of its own (build_apk.py --icon)
+    // The game's picture, rounded, with a hairline edge: the app's ocarina on the icon's cream, whether or not the .nup carries an icon. The game's own icon shows only in
+    // a build with another app icon (build_apk.py --icon), and its name on a tile there when it has none
     View art(Game g, float radiusDp) {
-        Bitmap bm = BitmapFactory.decodeFile(new File(g.dir, "icon.jpg").getPath());
-        if (bm == null && ocarina() != null) {
+        if (ocarina() != null) {
             ImageView i = new ImageView(this); i.setImageBitmap(ocarina()); i.setScaleType(ImageView.ScaleType.FIT_CENTER);
             int pad = px(radiusDp * 0.55f); i.setPadding(pad, pad, pad, pad);
             i.setBackground(round(CREAM, radiusDp, 0)); i.setClipToOutline(true); i.setForeground(round(0, radiusDp, LINE));
             return i;
         }
+        Bitmap bm = BitmapFactory.decodeFile(new File(g.dir, "icon.jpg").getPath());
         if (bm == null) { TextView t = text(g.name, 13, TEXT2, 500); t.setGravity(Gravity.BOTTOM); t.setPadding(px(14), px(14), px(14), px(14)); t.setBackground(round(LIFT, radiusDp, LINE)); return t; }
         ImageView i = new ImageView(this); i.setImageBitmap(bm); i.setScaleType(ImageView.ScaleType.CENTER_CROP);
         i.setBackground(round(LIFT, radiusDp, 0)); i.setClipToOutline(true); i.setForeground(round(0, radiusDp, LINE));
@@ -775,7 +801,7 @@ public class Launcher extends Activity {
             else if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) x.animate().scaleX(1).scaleY(1).setDuration(160).start();
             return false; } });
     }
-    // The ocarina of the app's icon (apk/res/mipmap-*/ic_launcher_fg.png) cut to the drawing itself, for a game without an icon of its own; null in a build
+    // The ocarina of the app's icon (apk/res/mipmap-*/ic_launcher_fg.png) cut to the drawing itself; null in a build
     // with another icon (build_apk.py --icon), which has no such layer
     private Bitmap ocarinaBm; private boolean ocarinaRead;
     Bitmap ocarina() {
@@ -913,9 +939,18 @@ public class Launcher extends Activity {
     // The game profile's Android switches this app's host was built with (front_android.c g_android_profile; build_apk.py profile_text packs them as
     // assets/profile/<title ID>.txt), which the host takes over the game folder's defaults.txt (env_profile): that file is the packing script's copy from the day the
     // game's files were pushed, and an app updated since lists what that day's profile did. The 3D sizes trimmed on 2026-12-14 reached the in-game menu but not this
-    // screen. Empty for a host packed before the marker, or without the asset
+    // screen. Empty for a host packed before the marker, or without the asset. A Snapdragon 8 Gen 2 runs a host of its own (loader.c), whose profile is in assets/profile8g2
+    Map<String, String> anyProfileKeys() {   // the one game's profile, for the screen before its files are on the phone (assets/profile/<title ID>.txt)
+        try { String[] fs = getAssets().list("profile"); if (fs != null) for (String f : fs) if (f.endsWith(".txt")) return profileKeys(f.substring(0, f.length() - 4)); }
+        catch (IOException e) { Log.w(TAG, "assets/profile: " + e); }
+        return new LinkedHashMap<>();
+    }
     Map<String, String> profileKeys(String id) {
-        try (java.io.InputStream in = getAssets().open("profile/" + id.toUpperCase(Locale.ROOT) + ".txt")) {
+        Map<String, String> m = LauncherNpu.kalama() ? profileKeys("profile8g2/", id) : null;
+        return m != null && !m.isEmpty() ? m : profileKeys("profile/", id);
+    }
+    Map<String, String> profileKeys(String dir, String id) {
+        try (java.io.InputStream in = getAssets().open(dir + id.toUpperCase(Locale.ROOT) + ".txt")) {
             java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); byte[] buf = new byte[4096]; for (int k; (k = in.read(buf)) > 0; ) o.write(buf, 0, k); return keys(o.toByteArray());
         } catch (IOException e) { return new LinkedHashMap<>(); }
     }

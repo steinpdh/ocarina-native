@@ -1,8 +1,11 @@
-// The GPU driver section of a game's settings screen (Launcher.java), on a phone with an Adreno GPU: a Vulkan driver the player brings (DM_VK_DRIVER, dm/android/vk_driver.c).
-//   This app carries no driver of its own. Qualcomm's drivers, repacked from other phones' firmware, are Qualcomm's code, which this app may not pass on; Mesa's Turnip
-//   could be, but is not needed. The player downloads a package and adds it here: an AdrenoTools package, a .zip with meta.json and the driver's libraries, as
-//   StevenMXZ/Adreno-Tools-Drivers on GitHub publishes them. What makes such a driver run is this app's own code: libadrenotools and its hooks, and libbinder36_hook.so,
-//   which lets a Qualcomm driver built for Android 16 link on an older Android (dm/third_party/libadrenotools/src/hook/hook_impl.cpp).
+// The GPU driver section of a game's settings screen (Launcher.java), on a phone with an Adreno GPU: the Vulkan driver the game runs on (DM_VK_DRIVER, dm/android/vk_driver.c).
+//   The phone's own, the driver this app carries, or one the player brings. The one this app carries is Mesa's Turnip, built from Mesa's release by
+//   dm/third_party/turnip/build.sh, in assets/driver/ with its licence notice (build_apk.py --driver): installBuiltIn puts it into the drivers folder as a package of
+//   its own (BUILTIN), which the section lists with its notice instead of Remove, on a Snapdragon 8 Gen 2 alone (Launcher.showSettings), where Qualcomm's driver runs
+//   out of memory; that chip's profile makes it the default there (android_defaults.txt, DM_VK_DRIVER@ayn.kalama). Qualcomm's drivers, repacked from other phones' firmware,
+//   are Qualcomm's code, which this app may not pass on. The player downloads a package and adds it here: an AdrenoTools package, a .zip with meta.json and the
+//   driver's libraries, as StevenMXZ/Adreno-Tools-Drivers on GitHub publishes them. What makes such a driver run is this app's own code: libadrenotools and its
+//   hooks, and libbinder36_hook.so, which lets a Qualcomm driver built for Android 16 link on an older Android (dm/third_party/libadrenotools/src/hook/hook_impl.cpp).
 //   Add: from the zip only meta.json and the .so files are taken, by their names alone, into <external files>/drivers/<vendor>-<name>/, where the setting's
 //   DM_VK_DRIVER names the package's driver (libraryName). The host copies them into the app's internal files at the next start, opens the driver through
 //   libadrenotools and falls back to the phone's own driver when it fails, once after a start that crashed or lost the GPU (its record: the game folder's
@@ -37,6 +40,8 @@ final class LauncherDriver {
     static final String KEY = "DM_VK_DRIVER", SECTION = "GPU driver", SOURCE = "github.com/StevenMXZ/Adreno-Tools-Drivers";
     static final int ADD = 31;   // the file picker's request (LauncherSaves takes 21-23)
     static final long MAX_BYTES = 512L << 20;   // a package's files together: Qualcomm's are 30-80 MB unpacked
+    static final String BUILTIN = "Ocarina-Native-Turnip";   // the built-in package's folder under drivers/ (its pipeline caches are named for it)
+    static final String[] BUILTIN_FILES = {"libvulkan_freedreno.so", "NOTICE.txt", "meta.json"};   // assets/driver/ (build_apk.py DRIVER_FILES), meta.json last
     final Launcher l;
     volatile boolean busy;
     LauncherDriver(Launcher l) { this.l = l; }
@@ -49,8 +54,32 @@ final class LauncherDriver {
     List<Pkg> packages() {
         List<Pkg> out = new ArrayList<>(); File[] ds = root().listFiles(); if (ds == null) return out;
         java.util.Arrays.sort(ds);
-        for (File d : ds) { Pkg p = d.getName().startsWith(".") ? null : read(d); if (p != null) out.add(p); }   // not .add, a package being added
+        for (File d : ds) { Pkg p = d.getName().startsWith(".") ? null : read(d); if (p != null) { if (builtIn(p)) out.add(0, p); else out.add(p); } }   // not .add or .builtin, a package being written; the built-in first
         return out;
+    }
+    static boolean builtIn(Pkg p) { return p.dir.getName().equals(BUILTIN); }
+
+    // The driver this app carries, into drivers/BUILTIN/ unless that holds the same meta.json already (packageVersion is the library's hash: a new build replaces
+    // the old one, its internal copy and its pipeline caches with it). → whether it is there. Not on an app without one (assets/driver/)
+    boolean installBuiltIn() {
+        byte[] meta;
+        try (InputStream in = l.getAssets().open("driver/meta.json")) { meta = readStream(in); } catch (IOException e) { return false; }
+        File d = new File(root(), BUILTIN), m = new File(d, "meta.json");
+        if (m.isFile() && java.util.Arrays.equals(Launcher.readAll(m), meta) && new File(d, BUILTIN_FILES[0]).isFile()) return true;
+        File tmp = new File(root(), ".builtin"); Launcher.deleteTree(tmp);
+        try {
+            if (!tmp.mkdirs()) throw new IOException(tmp + ": not made");
+            byte[] buf = new byte[1 << 16];
+            for (String f : BUILTIN_FILES)
+                try (InputStream in = l.getAssets().open("driver/" + f); OutputStream out = new FileOutputStream(new File(tmp, f))) { for (int k; (k = in.read(buf)) > 0; ) out.write(buf, 0, k); }
+            if (d.exists()) { forget(d); Launcher.deleteTree(d); }
+            if (!tmp.renameTo(d)) throw new IOException(d + ": not written");
+            Log.i(Launcher.TAG, "launcher: the built-in driver installed: " + d + " (" + LauncherNpu.bytesOf(d) + " bytes)");
+            return true;
+        } catch (IOException e) { Log.w(Launcher.TAG, "launcher: the built-in driver not installed: " + e); Launcher.deleteTree(tmp); return false; }
+    }
+    static byte[] readStream(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream(); byte[] buf = new byte[8192]; for (int k; (k = in.read(buf)) > 0; ) b.write(buf, 0, k); return b.toByteArray();
     }
     static Pkg read(File d) {
         File m = new File(d, "meta.json"); if (!d.isDirectory() || !m.isFile()) return null;   // any folder: add reads its .add before the rename
@@ -67,7 +96,8 @@ final class LauncherDriver {
     Launcher.Setting setting() {
         List<Pkg> ps = packages(); if (ps.isEmpty()) return null;
         Launcher.Setting s = new Launcher.Setting(KEY, "choice", SECTION, "GPU driver",
-            "The phone's own: the driver it came with. Another: a driver package you added below. A driver that fails to start, or crashed the last start, "
+            "The phone's own: the driver it came with. " + (builtIn(ps.get(0)) ? "Turnip (built in): Mesa's open-source driver for Adreno GPUs, which this app carries for this chip. " : "")
+            + "Another: a driver package you added below. A driver that fails to start, or crashed the last start, "
             + "is left out once and the game runs on the phone's own; the first start with a driver builds the game's shaders for it again, which takes a few minutes.");
         s.values = new String[ps.size() + 1]; s.labels = new String[ps.size() + 1]; s.values[0] = ""; s.labels[0] = "Phone's own";
         for (int i = 0; i < ps.size(); i++) { s.values[i + 1] = ps.get(i).value; s.labels[i + 1] = label(ps.get(i)); }
@@ -82,10 +112,12 @@ final class LauncherDriver {
         if (header) { TextView h = l.caps(SECTION); h.setPadding(0, l.px(18), 0, l.px(6)); box.addView(h); }
         Map<String, String> last = Launcher.readKeys(new File(g.dir, "vk_driver_result.txt"));
         for (final Pkg p : packages()) {
-            String note = (p.vendor.isEmpty() ? "" : p.vendor + " · ") + (p.version.isEmpty() ? "" : p.version + " · ") + LauncherNpu.mb(LauncherNpu.bytesOf(p.dir));
+            String note = builtIn(p) ? "Mesa's Turnip, built from " + p.version + " and carried by this app; free software under the MIT license and others"
+                : (p.vendor.isEmpty() ? "" : p.vendor + " · ") + (p.version.isEmpty() ? "" : p.version + " · ") + LauncherNpu.mb(LauncherNpu.bytesOf(p.dir));
             String drv = last.get("driver");
             if (drv != null && drv.equals(p.dir.getName() + "." + p.lib)) note += ". Last start: " + said(last);
-            box.addView(l.saves.row(label(p), note, "Remove…", new Runnable() { public void run() { remove(p); } }));
+            box.addView(builtIn(p) ? l.saves.row(label(p), note, "Licenses…", new Runnable() { public void run() { notice(p); } })
+                                   : l.saves.row(label(p), note, "Remove…", new Runnable() { public void run() { remove(p); } }));
         }
         box.addView(l.saves.row("Add a driver package", busy ? "Adding…" : "A driver this app doesn't include, as an AdrenoTools package (.zip): Qualcomm's own, repacked from "
             + "other phones, or Mesa's Turnip, for example from " + SOURCE + ". They are not made or checked by this app: use them at your own risk.",
@@ -174,6 +206,14 @@ final class LauncherDriver {
     static String folder(Pkg p) {
         String s = (p.vendor.isEmpty() ? "" : p.vendor + "-") + p.name; s = s.replaceAll("[^A-Za-z0-9._-]+", "_").replaceAll("^[._]+", "");
         return s.isEmpty() ? "driver" : s.length() > 60 ? s.substring(0, 60) : s;
+    }
+
+    // The built-in driver's licenses: its NOTICE.txt (dm/third_party/turnip/notice.py: each license of the files it was built from, with their copyright lines)
+    void notice(Pkg p) {
+        String t; try { t = new String(Launcher.readAll(new File(p.dir, "NOTICE.txt")), StandardCharsets.UTF_8); } catch (Exception e) { t = "NOTICE.txt: " + e; }
+        TextView v = new TextView(l); v.setText(t); v.setTextSize(11); v.setTypeface(android.graphics.Typeface.MONOSPACE); v.setTextIsSelectable(true); v.setPadding(l.px(20), l.px(8), l.px(20), l.px(8));
+        android.widget.ScrollView sv = new android.widget.ScrollView(l); sv.addView(v);
+        new AlertDialog.Builder(l, LauncherSaves.DIALOG).setTitle(label(p) + ": licenses").setView(sv).setPositiveButton("OK", null).show();
     }
 
     void remove(final Pkg p) {

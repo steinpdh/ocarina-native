@@ -4,7 +4,8 @@
 // boot (the chip's partial-goods label); Android's own driver (qcom_q6v5_pas) and the signed firmware are on the phone. This changes the in-memory status to
 // "okay" and asks the kernel to create the platform device, which that driver then probes. The idea is yantalibal-null's Nexagon-sm8750 (via The412Banner's
 // Odin3Portal-Tools); this is our own version with checks: the node must be the CDSP of this SoC (Snapdragon 8 Elite, "sun") and still "no", and the status goes
-// back if no device came. Elsewhere it changes nothing and fails to load.
+// back if no device came. Elsewhere it changes nothing and fails to load. The AYN Odin 2 Portal (Snapdragon 8 Gen 2, "kalama", the same node path, the
+// bootloader's same "no") has its own build: COMPAT its DSP's, and its 5.15 kernel's numbers in cdsp_on_kmi_kalama.S.
 // Built freestanding against no kernel headers (dm/android/CMakeLists.txt, target ocn_cdsp_on): only the first four fields of struct property are used, and their
 // layout has not changed since Linux 2.6. The module's metadata for the running kernel (vermagic, symbol CRCs, struct module offsets, kCFI hashes) is in
 // cdsp_on_kmi.S, written by dm/android/tools/kmi.py from the phone's own modules; a kernel with other numbers refuses the module (insmod: Exec format error).
@@ -20,7 +21,9 @@ extern int of_device_is_compatible(const struct device_node *np, const char *com
 extern struct platform_device *of_platform_device_create(struct device_node *np, const char *bus_id, void *parent);
 
 #define NODE "/soc/remoteproc-cdsp@32300000"
-#define COMPAT "qcom,sun-cdsp-pas"
+#ifndef COMPAT
+#define COMPAT "qcom,sun-cdsp-pas"   // Snapdragon 8 Elite; the Snapdragon 8 Gen 2 build (ocn_cdsp_on_kalama.ko) sets "qcom,kalama-cdsp-pas"
+#endif
 
 static char okay[] = "okay";
 static struct property *patched;

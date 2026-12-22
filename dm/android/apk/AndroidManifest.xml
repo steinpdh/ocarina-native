@@ -3,7 +3,7 @@
      (dm/android/front_android.c), and libnxloader.so (dm/android/loader.c), which starts the one the launcher picked; the launcher, the touch controls and the text box
      are in classes.dex (dm/android/java) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.nxnative.android" android:versionCode="2" android:versionName="0.1">
+    package="org.nxnative.android" android:versionCode="3" android:versionName="0.1">
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
     <uses-feature android:glEsVersion="0x00030000"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
