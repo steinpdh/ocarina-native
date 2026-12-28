@@ -174,20 +174,20 @@ class DiskFull(Harness):
         self.assertFalse(sb.DISK_FULL.search('[RED] 0123456789abcdef: IndexOutOfRangeException: Index was outside the bounds of the array.'))
 
 
-class FreeSpace(Harness):   # spv_build.py room: 20 bytes free for each byte of the records it translates (sb.OUT_PER_BYTE + sb.TEMP_PER_BYTE), plus ROOM_SPARE
+class FreeSpace(Harness):   # spv_build.py room: 12 bytes free for each byte of the records it translates (sb.TEMP_PER_BYTE, the larger part), plus ROOM_SPARE
     REC = len(record(0))
 
     def free(self, n, *where):   # disk_usage reporting n bytes free (on every drive, or only on those under the folders given; 1 TB elsewhere)
         def usage(p): return SimpleNamespace(total=1 << 40, used=0, free=n if not where or any(Path(p) == w or w in Path(p).parents for w in where) else 1 << 40)
         return mock.patch.object(sb.shutil, 'disk_usage', side_effect=usage)
 
-    def need(self, n): return n * self.REC * (sb.OUT_PER_BYTE + sb.TEMP_PER_BYTE) + sb.ROOM_SPARE
+    def need(self, n): return n * self.REC * max(sb.OUT_PER_BYTE, sb.TEMP_PER_BYTE) + sb.ROOM_SPARE
 
     def test_a_run_that_cannot_fit_stops_before_it_translates(self):
         with self.free(self.need(self.N) - 1), self.assertRaises(SystemExit) as e: self.build()
         self.assertEqual(e.exception.code, 1)
         self.assertRegex(self.text, rf'\[RED\] spv_build: not enough free space to translate {self.N} shaders \(0 MB in the package\): the drive with .+ has 2\.1 GB free, and they '
-                         r"need about 2\.1 GB there: 0\.0 GB for the translated shaders and 0\.0 GB for the translator's temporary copy of them until the end, and 2\.1 GB to spare\. "
+                         r"need about 2\.1 GB there: 0\.0 GB for the translator's temporary copy of them, which the translated ones \(0\.0 GB\) then replace, and 2\.1 GB to spare\. "
                          r'Free 0\.0 GB more there')
         self.assertIn('Nothing was translated (DM_SPV_SPACE_CHECK=0 translates anyway)', self.text)
         self.assertEqual(self.touts, []); self.assertFalse(any(self.out.iterdir())); self.assertEqual(self.left(), [])
@@ -217,7 +217,7 @@ class FreeSpace(Harness):   # spv_build.py room: 20 bytes free for each byte of 
     def test_each_drive_is_checked_for_its_own_part(self):   # WORK on another drive than the out folder: the temporary copy there, the translated files beside out
         with mock.patch.object(sb, 'same_drive', return_value=False):
             with self.free(self.N * self.REC * sb.TEMP_PER_BYTE + sb.ROOM_SPARE - 1, self.work), self.assertRaises(SystemExit): self.build()
-            self.assertRegex(self.text, rf"the drive with {re.escape(str(self.work))}.spv_\w+ has .*: 0\.0 GB for the translator's temporary copy of them until the end, and")
+            self.assertRegex(self.text, rf"the drive with {re.escape(str(self.work))}.spv_\w+ has .*: 0\.0 GB for the translator's temporary copy of them, and")
             with self.free(self.N * self.REC * sb.TEMP_PER_BYTE + sb.ROOM_SPARE, self.work): self.build()   # the out folder's drive has 1 TB
         self.assertEqual(len(list(self.out.glob('*.res.json'))), self.N)
 
@@ -366,6 +366,16 @@ class PostPass(unittest.TestCase):   # spv_android.py post_one in this process
         counts, lines = sa.post_one(self.src, self.dst, 'k')
         self.assertEqual(counts, (0,) * 7); self.assertIn("[RED] k: the translator's output can't be read: .spv empty (0 bytes)", lines[0])
         self.assertFalse((self.dst / 'k.res.json').exists())
+
+    def test_spend_removes_a_shaders_temporary_files_once_it_is_written(self):   # so the two folders never hold every shader twice (spv_build.py room)
+        (self.src / 'k.reader.spv').write_bytes(FRAGMENT); (self.src / 'other.spv').write_bytes(FRAGMENT)
+        sa.post(self.src, self.dst, 'k'); self.assertTrue((self.src / 'k.spv').exists())   # without it they stay (spv_android.py by hand)
+        sa.post(self.src, self.dst, 'k', spend=True)
+        self.assertEqual([p.name for p in self.src.iterdir()], ['other.spv']); self.assertEqual(sorted(p.name for p in self.dst.iterdir()), ['k.res.json', 'k.spv'])
+
+    def test_spend_keeps_the_temporary_files_of_a_shader_that_stops_the_pass(self):
+        with mock.patch.object(sa, 'put', side_effect=OSError(errno.ENOSPC, 'No space left on device')), self.assertRaises(OSError): sa.post(self.src, self.dst, 'k', spend=True)
+        self.assertTrue((self.src / 'k.spv').exists() and (self.src / 'k.res.json').exists())
 
     def test_what_counts_as_unreadable(self):
         self.assertIsNone(sa.unreadable(FRAGMENT))

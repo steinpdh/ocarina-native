@@ -37,6 +37,7 @@ static uint64_t g_pool_draws;   // draws and dispatches that bound the pool set
 static uint64_t g_pool_gone;   // reads of a registration whose storage is in no mapped pool
 static uint64_t g_pool_syncs, g_pool_ns, g_pool_views, g_pool_newver, g_pool_stale, g_pool_waits, g_pool_shaders, g_pool_refused, g_pool_early, g_pool_loopmark;
 static uint64_t g_pool_rereg, g_pool_ahead;   // elements brought up to a registration made again at an ID read before; elements made for a registration before any read (pool_sync)
+static uint64_t g_pool_made, g_pool_mid, g_pool_midkeep; static int g_prepick;   // elements filled when their image was made (pool_take_made); chunks that took another version under way for them, that had none free; the chunk's set is to be chosen again
 static uint32_t *g_pstamp;   // the sync that last took each ID (pool_sync: an ID marked and registered again is taken once)
 static uint8_t *g_pinl;   // the ID is on g_plist (read, or made ahead of a read)
 static VkDescriptorImageInfo *g_pii; static VkWriteDescriptorSet *g_pwr; static size_t g_pii_cap, g_pwr_cap;   // pool_apply's scratch
@@ -80,7 +81,11 @@ static int pool_init(void) {
     g_pool_n = n;
     { const char *x = getenv("DM_VK_POOL_REREG"); int on = !(x && *x == '0');
       pthread_mutex_lock(&g_reg_mu); g_treg_dirty_on = on; g_ntreg_dirty = 0; g_treg_dirty_all = 1; pthread_mutex_unlock(&g_reg_mu);   // (all: the registrations made before)
-      if (!on) LOG("[vk] DM_VK_POOL_REREG=0: an ID registered again keeps its old texture in the pool set until a draw reads it, as before"); }
+      if (!on) LOG("[vk] DM_VK_POOL_REREG=0: an ID registered again keeps its old texture in the pool set until a draw reads it, as before");
+      const char *m = getenv("DM_VK_POOL_MADE"); int made = on && !(m && *m == '0');
+      pthread_mutex_lock(&g_reg_mu); if (made) for (int i = 0; i < g_ntreg; i++) pool_ids_set(&g_treg_ids, i, treg_key(&g_treg[i])); g_treg_ids_on = made; pthread_mutex_unlock(&g_reg_mu);
+      g_pmade_on = made;
+      if (on && !made) LOG("[vk] DM_VK_POOL_MADE=0: an ID registered before its texture has an image reads 0 for a frame at its first read, as before"); }
     LOG("[vk] texture pool by ID on: %u images (the game's texture pools number %d IDs%s), %d samplers, %d versions of the set at most (DM_VK_POOL=0: off)", n, ids,
         g_pool_pre ? ", the profile's vk_pool_ids: none registered yet" : "", POOL_NSMP, POOL_VERS);
     return 1;
@@ -180,9 +185,37 @@ static uint32_t pool_ahead_bits(const treg_t *rg) {
     const view_t *vv = rg->has_v ? &rg->v : NULL; uint32_t nat = pool_code_of(vv && vv->set_target ? vv->target : rg->t.d.target);
     return nat == 1 || nat == 5 ? 1u << nat : 0;
 }
+// The images made since the last look (g_pmade): the IDs registered for each get a view of it now. A registration can come long before its texture has an image: Ocarina of
+// Time sizes the shadow map of each projected light by what it covers (554, 549, 559 ... texels a side, another size nearly every frame), keeps a texture and an ID for each
+// size it has met, all over the same storage, and draws the map into it in the frame that reads it by ID. At the registration there was no image to view, and a later sync did
+// not look again until a read had marked the ID: the frame that first used a size read 0, every depth compare failed, and the lights' tiles the map covers drew as in shadow
+// (Zora's River: a blocky dark patch around Link in the water, in a quarter of the frames). The same when a size came back after another had taken its image over.
+// Only images there already are viewed (pool_view ahead), the newest POOL_MADE_IDS registrations of each: a frame's own are among them, older ones of the ring are not read
+// any more. DM_VK_POOL_MADE=0 (env.txt): an ID waits for a read, as before
+enum { POOL_MADE_IDS = 8 };
+static void pool_take_made(void) {
+    uint32_t n = g_npmade < PMADE_N ? g_npmade : PMADE_N, ch = 0; int base = D.tex_base; g_npmade = 0;
+    for (uint32_t q = 0; q < n; q++) {
+        int id[POOL_MADE_IDS], k; treg_t r[POOL_MADE_IDS];
+        pthread_mutex_lock(&g_reg_mu); k = pool_ids_newest(&g_treg_ids, g_pmade[q], id, POOL_MADE_IDS); for (int j = 0; j < k; j++) r[j] = g_treg[id[j]]; pthread_mutex_unlock(&g_reg_mu);
+        for (int j = 0; j < k; j++) {
+            long i = (long)id[j] - base; if (i <= 0 || i >= (long)g_pool_n || !r[j].ok) continue;
+            VkImageView iv = pool_view(&r[j], g_pwant[i] ? g_pwant[i] : pool_ahead_bits(&r[j]), 1);
+            if (!iv || iv == g_pimg[i]) continue;
+            if (!g_pinl[i]) { g_pinl[i] = 1; g_plist[g_nplist++] = (uint32_t)i; }   // (on the list: pool_drop_views finds it)
+            int had = g_pimg[i] != VK_NULL_HANDLE; if (!had) g_pool_views++;
+            g_pimg[i] = iv; g_pimg_chg[i] = ++g_ppos; if (had) g_prm = g_ppos;
+            g_pool_made++; ch = 1;
+            if (pool_trace() && g_ptr_n++ < 200000) LOG("[ptrace] p%llu c%llu id %ld made: mem %llx %ux%u fmt %#x%s", (unsigned long long)atomic_load(&g_presents) + 1, (unsigned long long)C->seq, i,
+                (unsigned long long)(uintptr_t)r[j].t.mem, r[j].t.d.width, r[j].t.d.height, r[j].t.d.format, g_pbind_seq == C->seq ? ", in a chunk under way" : "");
+        }
+    }
+    if (ch && g_pbind_seq == C->seq) g_prepick = 1;   // the chunk has bound the set: its next draw takes a version with these (pool_pick)
+}
 // Under g_bk, before a pool shader's draw or dispatch takes its sets, once a chunk: the IDs read since, made; every ID read so far looked at again; the samplers registered since
 static void pool_sync(void) {
-    if (!cur() || g_psync_seq == C->seq) return;
+    if (!cur()) return;
+    if (g_psync_seq == C->seq) { if (g_npmade) pool_take_made(); return; }   // (an image made since this chunk's sync: its IDs may be read in this very chunk)
     g_psync_seq = C->seq;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     int base = D.tex_base, sbase = D.samp_base;
@@ -249,6 +282,7 @@ static void pool_sync(void) {
             LOG("[vk] texture pool ID %u (host %d) read as types %#x: %s %ux%ux%u target %u format %#x levels %u -> view %p", i, tid, g_pwant[i], ok ? "texture" : "nothing registered",
                 ok ? r.t.d.width : 0, ok ? r.t.d.height : 0, ok ? r.t.d.depth : 0, ok ? r.t.d.target : 0, ok ? r.t.d.format : 0, ok ? r.t.d.levels : 0, (void *)iv);
     }
+    if (g_npmade) pool_take_made();
     pthread_mutex_lock(&g_reg_mu);
     if (sbase != g_psamp_base || g_sreg_gen != g_psreg_seen) {   // samplers live as long as the replay (samp_get), so a change only ever adds one
         for (int j = 0; j < POOL_NSMP; j++) {
@@ -301,7 +335,8 @@ static int pool_apply(pool_ver *v) {
 // when the group is recorded, in the same chunk (gfx_vk_meshemu.inc)
 static int pool_pick(void) {
     if (!C) return 0;
-    if (g_pbind_seq != C->seq) {
+    if (g_pbind_seq != C->seq || g_prepick) {
+        int mid = g_pbind_seq == C->seq; g_prepick = 0;   // chosen again under way: images made since have IDs (pool_take_made)
         if (!g_psmp_ok) return 0;   // no sync filled the samplers (a null sampler descriptor is never valid)
         pool_ver *lt = NULL, *v = NULL;
         for (int i = 0; i < g_npv; i++) if (!lt || g_pv[i].pos > lt->pos) lt = &g_pv[i];
@@ -314,6 +349,7 @@ static int pool_pick(void) {
                 pool_ver *nv = &g_pv[g_npv];
                 if (vkAllocateDescriptorSets(g_vk.dev, &ai, &nv->set) == VK_SUCCESS) { nv->pos = 0; nv->used = 0; v = nv; g_npv++; g_pool_newver++; }
             }
+            if (!v && mid) { g_pool_midkeep++; return 1; }   // none free: the chunk goes on with the set it has (never a wait here: a version may be this chunk's own), and what it names lives until the chunk is done
             if (!v && lt && lt->pos >= g_prm) { v = lt; g_pool_stale++; goto bound; }   // every version in flight: the newest only lacks views made since, which read 0 a chunk longer
             if (!v) {   // the newest names a view since dropped: the oldest version's chunk is waited for
                 for (int i = 0; i < g_npv; i++) if (!v || g_pv[i].used < v->used) v = &g_pv[i];
@@ -323,7 +359,7 @@ static int pool_pick(void) {
             if (!pool_apply(v)) return 0;
         }
     bound:
-        v->used = C->seq; g_pbind_seq = C->seq; g_pbind_set = v->set;
+        g_pool_mid += mid; v->used = C->seq; g_pbind_seq = C->seq; g_pbind_set = v->set;
     }
     return 1;
 }
@@ -335,7 +371,8 @@ static int pool_bind(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout
 }
 static void pool_stats(void) {
     if (atomic_load(&g_pool_state) <= 0) return;
-    LOG("[vk] texture pool by ID: %llu shaders read it (%llu refused, %llu with early depth tests added, %llu with a mark in a loop header), %u IDs read, %llu views made, %llu reads of registrations whose storage is gone, %llu draws bound the set, %llu syncs (%.3f ms each), %d versions of the set, %llu chunks bound one short of new views, %llu waits for one, %llu elements taken from a registration at an ID read before, %llu made ahead of a read (cumulative)",
+    LOG("[vk] texture pool by ID: %llu shaders read it (%llu refused, %llu with early depth tests added, %llu with a mark in a loop header), %u IDs read, %llu views made, %llu reads of registrations whose storage is gone, %llu draws bound the set, %llu syncs (%.3f ms each), %d versions of the set, %llu chunks bound one short of new views, %llu waits for one, %llu elements taken from a registration at an ID read before, %llu made ahead of a read, %llu when their image was made (%llu chunks took another version under way for them, %llu had none free) (cumulative)",
         (unsigned long long)g_pool_shaders, (unsigned long long)g_pool_refused, (unsigned long long)g_pool_early, (unsigned long long)g_pool_loopmark, g_nplist, (unsigned long long)g_pool_views,
-        (unsigned long long)g_pool_gone, (unsigned long long)g_pool_draws, (unsigned long long)g_pool_syncs, g_pool_syncs ? g_pool_ns / 1e6 / (double)g_pool_syncs : 0.0, g_npv, (unsigned long long)g_pool_stale, (unsigned long long)g_pool_waits, (unsigned long long)g_pool_rereg, (unsigned long long)g_pool_ahead);
+        (unsigned long long)g_pool_gone, (unsigned long long)g_pool_draws, (unsigned long long)g_pool_syncs, g_pool_syncs ? g_pool_ns / 1e6 / (double)g_pool_syncs : 0.0, g_npv, (unsigned long long)g_pool_stale, (unsigned long long)g_pool_waits, (unsigned long long)g_pool_rereg, (unsigned long long)g_pool_ahead,
+        (unsigned long long)g_pool_made, (unsigned long long)g_pool_mid, (unsigned long long)g_pool_midkeep);
 }

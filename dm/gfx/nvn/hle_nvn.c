@@ -2124,6 +2124,7 @@ static int fps_unlocked(void) { return dm_fps_state && __atomic_load_n((uint32_t
 // after 1.4 s, the clock settled where the frames filled hold 4 (27 ms), and hold 3 came back 18 s later. Like a load, a light stretch's end starts the trials' wait
 // again; and if three late frames come within UL_LIGHT_AFTER_S of it, the hold the scene held before the stretch (or the one the frame's GPU time at the top clock fits,
 // if longer) is tried at once, from the hold they would step to, instead of stepping there: the GPU busy all the time while the governor raises the clock. DM_FPS_UNLOCK_LIGHT=0: neither (the trials as before)
+#include "ul_fresh.h"   // UL_FRESH_S, ul_fresh: a trial that fails just after a load does not count
 #define UL_LIGHT_S 0.25
 #define UL_LIGHT_AFTER_S 1.0
 #define UL_WIN_S 1.0
@@ -2149,6 +2150,9 @@ __attribute__((weak)) void dm_frame_costs(double shown_ms, double hold_ms, doubl
 // AutoTDP's shortest hold for the unlocked pacer, in refreshes (0: none, the default): ul_tick holds at least that after its kmax clamp (ul_hold_min.h). Set while AutoTDP
 // settles a frame rate that swings between two holds, cleared at each of its put-backs; neither the game's own fixed step nor fstep_tick reads it
 #include "ul_hold_min.h"
+#include "ul_uneven.h"
+__attribute__((weak)) int front_pictures_shown(uint8_t *refreshes, int max) { (void)refreshes; (void)max; return 0; }   // how long each picture was on the screen, in refreshes, as far as reported since the last call (Android's front end; 0 = not known)
+__attribute__((weak)) int dm_fps_uneven_on(void) { return 0; }   // whether a hold is given up when too many of its pictures come up late (DM_FPS_UNLOCK_EVEN unset): Android's gfx_vk.c, by the driver
 static _Atomic int g_ul_hmin;
 void dm_fps_hold_min(int refreshes) { atomic_store(&g_ul_hmin, refreshes > 0 ? refreshes : 0); }
 __attribute__((weak)) uint64_t front_screen_refresh_ns(void) { return 0; }   // the screen's refresh period (Android's front end, from the swapchain; 0 = not known: 60 Hz)
@@ -2306,20 +2310,29 @@ static void ul_tick(int c) {
     }
     // The light stretch (above): its length so far, the hold of the last frame before it (0 after a load: the scene before says nothing of the one after), the hold
     // the stretch's end found and when it came
-    static int lt_on = -1, lt_pre, lt_h; static double lt_ns; static uint64_t lt_end, lt_n;
+    static int lt_on = -1, lt_pre, lt_h, fr_on = -1; static double lt_ns; static uint64_t lt_end, lt_n, fresh;   // fresh: when the last light stretch or load ended (UL_FRESH_S)
+    if (fr_on < 0) { const char *e = getenv("DM_FPS_UNLOCK_FRESH"); fr_on = e && *e == '1'; if (fr_on) LOG("[nvn] DM_FPS_UNLOCK_FRESH=1: a trial that fails just after a load does not count"); }
     if (lt_on < 0) { const char *e = getenv("DM_FPS_UNLOCK_LIGHT"); lt_on = !(e && *e == '0'); if (!lt_on) LOG("[nvn] DM_FPS_UNLOCK_LIGHT=0: a light stretch's end leaves the trials as they are"); }
     if (lt_on && shown > 0 && !fix) {
-        if (shown * v >= 1e9) { lt_pre = 0; lt_ns = 0; lt_end = 0; }   // a load
+        if (shown * v >= 1e9) { lt_pre = 0; lt_ns = 0; lt_end = 0; fresh = tnow; }   // a load
         else if (gpu > 0 && gpu * 4 < h) lt_ns += shown * v;
         else if (gpu > 0) {
             if (lt_ns >= UL_LIGHT_S * 1e9) {
-                lt_n++; lt_end = tnow; lt_h = lt_pre; tr_wait = UL_TRIAL_WAIT0_S; tr_next = 0;
+                lt_n++; lt_end = fresh = tnow; lt_h = lt_pre; tr_wait = UL_TRIAL_WAIT0_S; tr_next = 0;
                 if (tr_log++ < 40) LOG("[nvn] unlocked frame rate: a light stretch of %.1f s ended (the GPU under a quarter of hold %d; %d before it): the trials' wait starts again (light stretch %llu)",
                                        lt_ns / 1e9, h, lt_pre, (unsigned long long)lt_n);
             }
             lt_ns = 0; lt_pre = h;
         }
     }
+    // The pictures' own evenness (ul_uneven.h): each one's time on the screen as the swapchain reports it, against the hold
+    static int ue_on = -1; static ue_state ue; static uint64_t ue_n;
+    if (ue_on < 0) { const char *e = getenv("DM_FPS_UNLOCK_EVEN"); ue_on = e && *e ? *e != '0' : dm_fps_uneven_on();
+        if (ue_on) LOG("[nvn] unlocked frame rate: a hold with %.0f %% of its pictures late over %.0f s is given up for the next (DM_FPS_UNLOCK_EVEN)", UE_SHARE * 100, UE_SPAN_S); }
+    uint8_t us[16]; const int nus = ue_on ? front_pictures_shown(us, 16) : 0; int uneven = 0;
+    if (ue_on && (fix || shown * v >= 1e9)) ue_forget(&ue);
+    else if (ue_on && (tr_left > 0 || hmin)) ue_restart(&ue);   // a trial's grace, AutoTDP's hold: not this rule's
+    else for (int i = 0; i < nus && !uneven; i++) uneven = ue_picture(&ue, h, us[i], v);
     if (shown > 0 && !fix) {
         int wskip = wtime && shown * v >= 1e9;   // a load's frame, or (below) the frame whose lateness stepped the hold: left out of the window, which starts after it
         if (tr_left > 0) {   // the trial's grace: the GPU busy all the time while the governor raises the clock
@@ -2334,7 +2347,7 @@ static void ul_tick(int c) {
                 // just after a light stretch, with the clock below the top: the hold before it, or the one this frame's GPU time at the top clock fits if that is longer
                 // (a load's fade after the title's 60 fps: hold 2 tried where the GPU took 3.6 refreshes at the top clock), tried from n (above)
                 int lt_t = lt_h; if (gpu > 0 && sc > 0) { int g = (int)ceil(gpu * sc + FSTEP_LATE); if (g > lt_t) lt_t = g; }
-                if (lt_end && tnow - lt_end < (uint64_t)(UL_LIGHT_AFTER_S * 1e9) && lt_h >= kmin && lt_t < n && lt_t <= kmax && sc > 0 && sc < 0.97 && !tdp && !tr_h) {
+                if (lt_end && tnow - lt_end < (uint64_t)(UL_LIGHT_AFTER_S * 1e9) && lt_h >= kmin && lt_t < n && lt_t <= kmax && sc > 0 && sc < 0.97 && !tdp && !tr_h && (!ue_on || ue_may(&ue, lt_t, gpu * sc))) {
                     tr_from = n; tr_h = h = lt_t; tr_bad = 0; tr_n++;
                     tr_left = (int)ceil(UL_TRIAL_GRACE_S * 1e9 / (lt_t * v)); if (tr_left < 8) tr_left = 8;
                     if (tr_log++ < 40) LOG("[nvn] unlocked frame rate: trial of hold %d from %d after a light stretch (%d before it): the GPU at %.0f %% of its top clock took %.2f refreshes (trial %llu)",
@@ -2342,17 +2355,21 @@ static void ul_tick(int c) {
                 } else h = n;
                 lt_end = 0; late = 0; nwin = ngw = 0; wskip = wtime; }
         } else late = 0;
+        if (uneven && h == ue.gave && h < kmax) {   // (not when the frames' cost has just lengthened it)
+            if (ue_n++ < 40) LOG("[nvn] unlocked frame rate: hold %d given up for %d: %.0f %% or more of its pictures over %.0f s came up late (the GPU %.2f refreshes a frame at %.0f %% of its top clock; %llu so far)",
+                                 h, h + 1, UE_SHARE * 100, UE_SPAN_S, gpu, sc * 100, (unsigned long long)ue_n);
+            h++; late = 0; nwin = ngw = 0; wskip = wtime; }
         // The trial's outcome: its hold, or one shorter than the old, held UL_TRIAL_HOLD_S; or at once a hold below its own, to which the window rule went (beaten: the
         // clock rose and the frames fit it), grace or not. A beaten trial lets the next start at the next window, as the clock is still rising: judged only at its
         // end, Lake Hylia's first trial after the load (hold 7 from 11, sized by the CPU's work just after the load) kept the next out for 14 s while the window rule
         // went to hold 5 and the GPU, 80 % busy at that hold, stayed below its top clock; the trial that raised it came 14 s after the hold reached 5
         if (tr_h && (h < tr_h || (!tr_left && (h >= tr_from || tnow >= tr_held_at)))) {
-            int ok = h <= tr_h, beaten = h < tr_h;
-            if (ok) { tr_ok++; tr_wait = UL_TRIAL_WAIT0_S; } else { tr_fail++; tr_wait = tr_wait * 2 < UL_TRIAL_WAIT_MAX_S ? tr_wait * 2 : UL_TRIAL_WAIT_MAX_S; }
-            tr_next = beaten ? tnow : tnow + (uint64_t)(tr_wait * 1e9);
-            char nx[40]; if (beaten) snprintf(nx, sizeof nx, "at the next window"); else snprintf(nx, sizeof nx, "in %.0f s at the earliest", tr_wait);
+            int ok = h <= tr_h, beaten = h < tr_h, void_ = !ok && fr_on && ul_fresh(fresh, tnow);   // void_: just after a load, no failure
+            if (ok || void_) { tr_ok += (uint64_t)ok; tr_wait = UL_TRIAL_WAIT0_S; } else { tr_fail++; tr_wait = tr_wait * 2 < UL_TRIAL_WAIT_MAX_S ? tr_wait * 2 : UL_TRIAL_WAIT_MAX_S; }
+            tr_next = beaten || void_ ? tnow : tnow + (uint64_t)(tr_wait * 1e9);
+            char nx[40]; if (beaten || void_) snprintf(nx, sizeof nx, "at the next window"); else snprintf(nx, sizeof nx, "in %.0f s at the earliest", tr_wait);
             if (tr_log++ < 40) LOG("[nvn] unlocked frame rate: the trial of hold %d (from %d) %s: hold %d now; next trial %s (%llu held, %llu failed so far)",
-                                   tr_h, tr_from, beaten ? "held, beaten by a shorter hold" : ok ? "held" : h < tr_from ? "did not hold, a hold between kept" : "failed", h,
+                                   tr_h, tr_from, beaten ? "held, beaten by a shorter hold" : ok ? "held" : void_ ? "failed just after a load, not counted" : h < tr_from ? "did not hold, a hold between kept" : "failed", h,
                                    nx, (unsigned long long)tr_ok, (unsigned long long)tr_fail);
             if (tr_left) { tr_left = 0; late = 0; }
             tr_h = 0;
@@ -2364,7 +2381,8 @@ static void ul_tick(int c) {
         win[nwin++] = cost;
         if (nwin == 30 || (wtime && nwin >= UL_WIN_MIN && tnow - w_at >= (uint64_t)(UL_WIN_S * 1e9))) {   // the window's 90th percentile (its 27th of 30): the hold it fits with FSTEP_LATE to spare
             for (int i = 1; i < nwin; i++) for (int j = i; j > 0 && win[j - 1] > win[j]; j--) { double t = win[j]; win[j] = win[j - 1]; win[j - 1] = t; }
-            int t = (int)ceil(win[(nwin * 9 + 9) / 10 - 1] + FSTEP_LATE); if (t < kmin) t = kmin;
+            const double w90 = win[(nwin * 9 + 9) / 10 - 1]; int t = (int)ceil(w90 + FSTEP_LATE); if (t < kmin) t = kmin;
+            if (ue_on) while (t < h && !ue_may(&ue, t, w90)) t++;
             if (t < h) h = t;
             // the hold this window would fit at the GPU's top clock: tried when it is shorter, the clock below the top, and no trial or wait is in the way. A trial past
             // its grace whose frames fit so far is no longer in the way (DM_FPS_UNLOCK_CHAIN): it counts as held and the shorter hold is tried from it. Waiting out its hold
@@ -2376,6 +2394,7 @@ static void ul_tick(int c) {
                 qsort(gw, (size_t)ngw, sizeof *gw, dcmp); qsort(cw, (size_t)ngw, sizeof *cw, dcmp);
                 int q = ngw * 9 / 10 - 1, tg = (int)ceil(gw[q] + FSTEP_LATE), tc = (int)ceil(cw[q] + FSTEP_LATE), to = tg > tc ? tg : tc;
                 if (to < kmin) to = kmin;
+                if (ue_on) while (to < h && !ue_may(&ue, to, gw[q] > cw[q] ? gw[q] : cw[q])) to++;   // given up for its late pictures: tried again only with room to spare
                 {   // a shorter hold the GPU's top clock fits that the CPU stages do not: logged (the first 8, then every 60th), to see what keeps a trial from it
                     static uint64_t nc; int tgk = tg < kmin ? kmin : tg;
                     if (tgk < h && to >= h && (nc++ < 8 || nc % 60 == 0))

@@ -43,6 +43,7 @@ public final class Gamepad extends View {
     static native int nativeDefaultLayout();   // the game profile's pad_layout (DM_GAME_PAD_LAYOUT)
     static native void nativeLog(String s);
     static native String nativeEnv(String name);   // the host's environment (env.txt is read after the VM starts: System.getenv does not see it)
+    static native String nativeDriver();   // the Vulkan driver that runs: its vendor, a line feed, its version; null until the device is made
     static native long nativeFrames();         // frames the game presented (front_android.c): the frame-rate counter
     static native boolean nativeHudSet(java.nio.ByteBuffer px, int w, int h, int stride);   // the performance overlay's block for the present (front_android.c hud_copy; null: none)
     static native int nativeFrameTimes(float[] out);   // the newest shown frames' intervals in ms, oldest first: how many
@@ -381,6 +382,14 @@ public final class Gamepad extends View {
         String id = game ? a.getSharedPreferences("app", Context.MODE_PRIVATE).getString("running", null) : null;   // Launcher.play's note of the game it started
         if (id != null) i.putExtra("game", id);
         a.startActivity(i); nativeLog("gamepad: menu: " + (id != null ? "to the launcher's screen of " + id : "back to the launcher"));
+    }
+
+    // The in-game menu's Close game: the activity and its task end as at a swipe out of Recents, so the game's last pause saves what the host keeps (front_android.c on_cmd) and
+    // its process goes. What comes up is what was under it: the launcher, or the home screen where the launcher was skipped (Launcher.skips)
+    void quit() {
+        Context a = getContext(); nativeLog("gamepad: menu: the game is closed");
+        a.stopService(new android.content.Intent(a, GameKeepAlive.class));
+        if (a instanceof Activity) ((Activity)a).finishAndRemoveTask();
     }
 
     // ---- Self-check (env.txt DM_PAD_TEST=1): touches made up and sent to this view (not to the screen), each control's result checked ----

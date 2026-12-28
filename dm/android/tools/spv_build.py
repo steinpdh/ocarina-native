@@ -218,14 +218,11 @@ def none_made(keys, said, have, other, xlate):
               'there from an earlier run, so the game would have none', flush=True)
     raise SystemExit(1)
 
-# The room a run needs, per byte of the package records it translates (header, code area, control section), measured on the Mac from three games' finished
-# <id>_build/spv folders against their shader/pkg, as allocated on disk. Their translated files: Ocarina of Time 12.1 bytes per package byte (42,848 shaders, 149 KiB
-# each), Final Fantasy Resonance 13.9 (73,496, 125 KiB), Super Mario Odyssey 11.9 (27,984, 67 KiB). The translator's output, in the temporary folder until the run ends,
-# is about their .spv and .res.json files: 0.80, 0.80 and 0.70 of that, so the peak is 21.8, 25.0 and 20.2. Per shader it varies far more than per byte: Pokémon Pokopia's
-# records are 33 KiB each (4.4 GB for 131,426 shaders), 3 to 6 times theirs, and one of its runs on Windows had left a 45.7 GB temporary folder when the disk filled,
-# 10.4 per byte for that half alone (OoT's 9.7 plus its code areas) though unfinished (droidplay-core#307). The lowest peak is taken, rounded down: 20, so the check
-# stops a run that can't fit, as Pokopia's (88 GB and the spare) on the reporter's 70 GB, without stopping one that can
-OUT_PER_BYTE, TEMP_PER_BYTE = 12, 8
+# The room a run needs, per byte of the package records it translates (header, code area, control section), measured on the Mac (2026-12-23, 4 KiB blocks) from Ocarina of
+# Time's 42,848 shaders, 0.54 GB of records: the temporary folder (the code areas and the translator's output) holds 6.22 GB when the translator is done, 11.5 bytes a byte;
+# the translated files 3.7 GB, 6.8 a byte. The final pass removes each shader's temporary files once its translated ones are written (spv_android.py --spend), and those are
+# smaller, so where both lie on one drive the most it holds is the temporary folder alone; before, both were there at the end (9.9 GB), and the check asked for 13 GB
+OUT_PER_BYTE, TEMP_PER_BYTE = 7, 12
 ROOM_SPARE = 2 << 30   # left free besides: the log, the app, the copy to the phone's 256 MiB pieces
 
 def same_drive(a, b):
@@ -233,13 +230,13 @@ def same_drive(a, b):
 
 def room(out, tmp, n, nbytes, reused):
     """Stop before translating n shaders (nbytes of records) when the drives can't hold what the run makes: their translated files beside out, less reused (the files of an
-    older chain they overwrite), and the translator's output in tmp until the run ends (the code areas are written already). Pokopia's disk filled about 12 minutes into
+    older chain they overwrite), and the translator's output in tmp, which shrinks as they are written (the code areas are there already): on one drive the larger of the two. Pokopia's disk filled about 12 minutes into
     the translation, and with nothing checked the run went on for 20 more (droidplay-core#307). DM_SPV_SPACE_CHECK=0 skips it"""
     if not n or os.environ.get('DM_SPV_SPACE_CHECK') == '0': return
     need_out, need_tmp = max(0, nbytes * OUT_PER_BYTE - reused), nbytes * TEMP_PER_BYTE
     gb = lambda b: f'{b / 1e9:.1f} GB'
-    parts = {'out': f'{gb(need_out)} for the translated shaders', 'tmp': f"{gb(need_tmp)} for the translator's temporary copy of them until the end"}
-    for d, need, what in ([(out, need_out + need_tmp, f"{parts['out']} and {parts['tmp']}")] if same_drive(out, tmp) else
+    parts = {'out': f'{gb(need_out)} for the translated shaders', 'tmp': f"{gb(need_tmp)} for the translator's temporary copy of them"}
+    for d, need, what in ([(out, max(need_out, need_tmp), f"{parts['tmp']}, which the translated ones ({gb(need_out)}) then replace")] if same_drive(out, tmp) else
                           [(out, need_out, parts['out']), (tmp, need_tmp, parts['tmp'])]):
         free = shutil.disk_usage(d).free
         if free >= need + ROOM_SPARE: continue
@@ -422,8 +419,9 @@ def translate(w):
     if done:
         step('final pass'); since = time.time() - 2   # exFAT keeps modification times to 2 s
         with counting(len(done), lambda: written(out, done, since)):
-            if sa.in_app(): sa.main(['-j', str(a.j), str(tout), str(out)])   # in this process: the app may not start one (spv_android.in_app)
-            else: subprocess.run([sys.executable, str(HERE / 'spv_android.py'), '-j', str(a.j), str(tout), str(out)], check=True)   # every key in tout (this run's): no list on the command line, which Windows limits to 32 K characters; as many processes as the translation
+            for f in Path(w).glob('*.bin'): f.unlink()   # the code areas: only the translator reads them
+            if sa.in_app(): sa.main(['-j', str(a.j), '--spend', str(tout), str(out)])   # in this process: the app may not start one (spv_android.in_app)
+            else: subprocess.run([sys.executable, str(HERE / 'spv_android.py'), '-j', str(a.j), '--spend', str(tout), str(out)], check=True)   # every key in tout (this run's): no list on the command line, which Windows limits to 32 K characters; as many processes as the translation
     lost = [k for k in done if not (out / f'{k}.res.json').exists()]   # outputs the post-pass couldn't read (its [RED] lines): res.json, written last, makes a shader translated
     for k in lost: failed.setdefault(k, "the post-pass couldn't read its output")
     made = len(done) - len(lost)

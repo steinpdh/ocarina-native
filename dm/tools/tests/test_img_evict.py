@@ -17,7 +17,8 @@ CC = (['xcrun', 'clang'] if sys.platform == 'darwin' and shutil.which('xcrun') e
 
 
 class Ent(ctypes.Structure):   # ie_ent
-    _fields_ = [('pool', ctypes.c_uint64), ('lo', ctypes.c_int64), ('hi', ctypes.c_int64), ('last_present', ctypes.c_uint64), ('last_w', ctypes.c_uint64), ('p', ctypes.c_void_p)]
+    _fields_ = [('pool', ctypes.c_uint64), ('lo', ctypes.c_int64), ('hi', ctypes.c_int64), ('last_present', ctypes.c_uint64), ('last_w', ctypes.c_uint64), ('p', ctypes.c_void_p),
+                ('born', ctypes.c_uint64), ('desc', ctypes.c_uint64)]
 
 
 class Cand(ctypes.Structure):   # ie_cand
@@ -40,6 +41,7 @@ class ImageEviction(unittest.TestCase):
                        '{ return ie_clean(w, pr, pkg, sh, f, last, now, age); }\n'
                        '__attribute__((visibility("default"))) int over(const ie_ent *a, const ie_ent *b, uint64_t now, uint64_t age) { return ie_overwritten(a, b, now, age); }\n'
                        '__attribute__((visibility("default"))) void sweep(ie_ent *e, uint32_t n, uint64_t now, uint64_t age, uint8_t *mark) { ie_sweep(e, n, now, age, mark); }\n'
+                       '__attribute__((visibility("default"))) uint32_t moved(ie_ent *e, uint32_t n, uint64_t now, uint64_t age, uint8_t *mark) { ie_sweep(e, n, now, age, mark); return ie_moved(e, n, mark); }\n'
                        '__attribute__((visibility("default"))) uint64_t pick(ie_cand *c, uint32_t n, uint64_t need, uint8_t *mark) { return ie_pick(c, n, need, mark); }\n'
                        '__attribute__((visibility("default"))) uint64_t btarget(uint64_t live, uint64_t budget) { return ie_budget_target(live, budget); }\n')
         subprocess.run([*CC, '-shared', '-fPIC', '-O1', '-Wall', '-Wextra', '-Werror', '-I', str(REPO / 'dm/android'), str(src), '-o', str(cls.tmp / 'e.so')], check=True)
@@ -47,6 +49,7 @@ class ImageEviction(unittest.TestCase):
         cls.lib.clean.argtypes = [ctypes.c_int] * 5 + [ctypes.c_uint64] * 3
         cls.lib.over.argtypes = [ctypes.POINTER(Ent), ctypes.POINTER(Ent), ctypes.c_uint64, ctypes.c_uint64]
         cls.lib.sweep.argtypes = [ctypes.POINTER(Ent), ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint8)]
+        cls.lib.moved.argtypes = cls.lib.sweep.argtypes
         cls.lib.pick.argtypes = [ctypes.POINTER(Cand), ctypes.c_uint32, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint8)]
         cls.lib.btarget.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
         for f in ('pick', 'btarget'):
@@ -98,6 +101,20 @@ class ImageEviction(unittest.TestCase):
         self.assertEqual(self.sweep(list(reversed(ents))), {6 - 0, 6 - 3, 6 - 4})   # the same images, given in the other order
         self.assertEqual(self.sweep(ents, age=150), {3, 4})   # a longer age: 0, looked up 100 presents ago, stays
         self.assertEqual(self.sweep([]), set())
+
+    def test_a_moved_target_goes_early_and_only_that(self):
+        # (pool, lo, hi, last lookup, last write, made at, description), the frame 1000: targets of descriptions 1 and 2 move by 256 a frame, 3 shares storage with 1
+        ents = [(7, 0, 4096, 996, 996, 996, 1),          # 0: description 1 four frames ago
+                (7, 256, 4352, 997, 997, 997, 1),        # 1: three frames ago: under the age
+                (7, 1024, 5120, 1000, 1000, 1000, 1),    # 2: now, over both
+                (7, 0, 4096, 990, 990, 400, 3),          # 3: drawn every 12 frames in storage the others use too, nothing of its description made since: it stays
+                (7, 9000, 9900, 995, 995, 995, 2),       # 4: description 2 five frames ago, nothing written over it
+                (7, 20000, 20900, 1000, 1000, 1000, 2),  # 5: now, elsewhere
+                (8, 0, 4096, 990, 990, 400, 1),          # 6: description 1 in another pool, overwritten there by 7, which is of another description
+                (8, 0, 4096, 1000, 1000, 1000, 4)]       # 7
+        arr = (Ent * len(ents))(*[Ent(*e[:5], i + 1, *e[5:]) for i, e in enumerate(ents)]); mark = (ctypes.c_uint8 * len(ents))()
+        self.assertEqual(self.lib.moved(arr, len(ents), 1000, 4, mark), 1)
+        self.assertEqual({arr[i].p - 1 for i in range(len(ents)) if mark[i]}, {0})
 
     def test_the_budget_asks_for_nothing_until_it_is_passed_then_for_a_tenth_under_it(self):
         b = 3072 * MB

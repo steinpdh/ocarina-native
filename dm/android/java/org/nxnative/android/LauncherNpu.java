@@ -90,6 +90,13 @@ final class LauncherNpu {
         if (ks != null) for (String k : ks) if (k.endsWith(".npu.json")) return true;
         return false;
     }
+    // The check of this phone's NPU, which the game's start makes once before the upscaler runs on it (gfx_vk_npu.inc npu_checked): its verdict, kept beside the runtime.
+    // The toggle turned on has it made again at the next start
+    File check() { return new File(dir(), "check.txt"); }
+    boolean checkFailed() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(check()))) { String s = r.readLine(); return s != null && s.startsWith("fail "); } catch (IOException e) { return false; }
+    }
+    void checkAgain() { if (check().delete()) Log.i(Launcher.TAG, "launcher: the NPU's check is made again at the next start"); }
     static String name(String entry) { return entry.substring(entry.lastIndexOf('/') + 1); }
     static long bytesOf(File f) { if (f.isFile()) return f.length(); long n = 0; File[] ks = f.listFiles(); if (ks != null) for (File k : ks) n += bytesOf(k); return n; }
     static String mb(long b) { return String.format(Locale.ROOT, "%.0f MB", b / 1e6); }
@@ -110,6 +117,7 @@ final class LauncherNpu {
         final boolean sw = NpuSwitch.offered(l);   // an Odin 3: the launcher can switch the NPU on (NpuSwitch.java)
         String off = npuOn() ? "" : sw ? " The NPU is off on this phone now: NPU switch below." : " The NPU is off on this phone now (no /dev/fastrpc-cdsp): until it is on, the game's upscaler runs on the GPU.";
         if (!hasParts(g)) off += " This game was packed before its shaders had the NPU's parts: until it is packed again, its upscaler runs on the GPU.";
+        if (checkFailed()) off += " This phone's NPU did not pass its check: it makes errors, so the game's upscaler runs on the GPU. To have it checked again, turn the NPU off and on above.";
         View r;
         if (busy) r = l.saves.row("NPU runtime", "Downloading…", "Cancel", new Runnable() { public void run() { cancel = true; } });
         else if (installed())

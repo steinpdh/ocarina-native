@@ -274,6 +274,7 @@ typedef struct {
     uint8_t gm;   // binds the raw pool table (a storage buffer under DMSH_GMEM_MAP_CB_SLOT): 1, 2 with the stores' write log too (gfx_vk_gmem.inc)
     uint64_t e5[2]; void *cpe5[2];   // compute: sets of storage image bindings bound to E5B9G9R9 textures, and its pipeline for each with those packed (cpipe_e5, spv_e5.h)
     uint8_t upsq;   // a compute shader DM_VK_UPSCALER_SQUARE_CS lists: its dispatches are replaced (gfx_vk_upsq.inc)
+    uint32_t sharp;   // an upscaler network's: where its push constants hold its sharpening's strength, in bytes (gfx_vk_upsq.inc up_sharp_find); 0: not read
     uint8_t cdim;   // a compute shader that may read its group counts from its c0 bank (spv_cdim.h): an indirect dispatch on the GPU's arguments copies them there first (vk_dispatch)
     const spv_bmap *bmap;   // its set's binding numbers compacted (spv_bind.h): NULL when none is at SPV_BIND_FROM or past it; its modules and its layout take it
     struct memu_t *memu;   // a task or mesh shader's compute form, on a GPU without VK_EXT_mesh_shader (gfx_vk_meshemu.inc: its facts, pipeline and pass-through vertex shader)
@@ -1019,9 +1020,62 @@ static int shlds_kept(const char *what) {
     char k[17]; memcpy(k, b, 16); k[16] = 0;
     return strstr(l, k) != NULL;
 }
+// A compute module's shuffles from a fixed lane of the invocation's own warp as two broadcasts and a select, those at the shuffle itself (spv_bcast.h) and those a call
+// of the translator's helper names (spv_bcall.h), in *out (to free); 0 when none. Only where a compute shader's subgroup is 64 lanes (the Adreno 830): a module before
+// SPIR-V 1.6, made without ALLOW_VARYING_SUBGROUP_SIZE (the host never sets it), runs in subgroups of subgroupSize. On by default on Qualcomm's 512.800 before .72:
+// 512.800.40 (a nubia Z70 Ultra's on its first Android 16; tried on an Odin 3) gets the kernels that place Ocarina of Time's plants wrong through spv_shlds' exchange,
+// in every form of it, and the plants jump. What such a module still reads from other lanes stays the driver's own shuffle there (with the exchange three kinds of plants
+// were missing), but for the stems' solvers, which the profile names (DM_SPV_BTREE) and that driver gets wrong either way: each of their reads takes every lane's
+// broadcast (spv_btree.h). The stems then stand where 512.800.72 puts them. From 512.800.72 on nothing changes: the exchange is right there.
+// DM_SPV_BCAST=1 (env.txt): on any driver with 64-lane subgroups; 0: never
+static int bcast_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DM_SPV_BCAST"); uint32_t dv = g_vk.props.driverVersion;
+        v = e && *e ? *e != '0' : g_qcom_driver && (dv >> 22) == 512 && (dv >> 12 & 0x3ff) == 800 && (dv & 0xfff) < 72;
+        if (g_sg_size != 64 || !(g_sg_ops & VK_SUBGROUP_FEATURE_BALLOT_BIT)) v = 0;
+        if (e && *e) LOG("[vk] DM_SPV_BCAST=%s: compute shuffles from a fixed lane %s", e, v ? "read as broadcasts" : "are not read as broadcasts");
+    }
+    return v;
+}
+static _Thread_local int t_bcast;   // the module now being made has its fixed-lane shuffles as broadcasts: spv_fit_shlds leaves the others
+static size_t spv_fit_bcast(const uint32_t *code, size_t nw, const char *what, uint32_t **out) {
+    *out = NULL; t_bcast = 0;
+    if (!bcast_on() || nw < 5 || code[1] >= 0x00010600 || !(g_sg_stages & VK_SHADER_STAGE_COMPUTE_BIT) || !shlds_on() || shlds_kept(what)) return 0;
+    int cs = 0; for (size_t i = 5; i < nw && !cs; i += code[i] >> 16) { if (!(code[i] >> 16) || (code[i] & 0xffff) == 54) break; if ((code[i] & 0xffff) == 15 && code[i + 1] == 5) cs = 1; }
+    if (!cs) return 0;   // compute modules only, as spv_shlds
+    int calls = 0, left = 0, sites = 0, why = 0; uint32_t *co = NULL; size_t cn = 0, nc = spv_bcall_count(code, nw);
+    if (nc) {
+        size_t cap = nw + SPV_BCALL_EXTRA + SPV_BCALL_SITE * nc; uint32_t *s = malloc(SPV_BCALL_SCRATCH(code[3]) * 4); co = malloc(cap * 4);
+        cn = s && co ? spv_bcall(code, nw, s, co, cap, &calls, &left) : 0; free(s);
+        if (cn) { code = co; nw = cn; } else { free(co); co = NULL; }
+    }
+    uint32_t *s = malloc(SPV_BCAST_SCRATCH(code[3]) * 4); size_t need = 0, ns = s ? spv_bcast_count(code, nw, s, &need) : 0;
+    uint32_t *o = ns ? malloc(need * 4) : NULL; size_t k = o ? spv_bcast(code, nw, s, o, need, &sites, &why) : 0; free(s);
+    if (k) free(co); else { free(o); o = co; k = cn; }
+    if (k) { code = o; nw = k; }
+    size_t reads = 0; int byb = 0; const char *tl = getenv("DM_SPV_BTREE"), *bn = strrchr(what, '/'); char key[17]; snprintf(key, sizeof key, "%s", bn ? bn + 1 : what);
+    if (tl && strlen(key) == 16 && (tl = strstr(tl, key))) {   // the lanes known only at run time, in the kernels the profile names (spv_btree.h)
+        uint32_t *ts = malloc(SPV_BTREE_SCRATCH(code[3]) * 4), was = 0; size_t tsites = 0; reads = ts ? spv_btree_count(code, nw, ts, &tsites) : 0;
+        if (reads && tl[16] == ':') {   // <key>:<mask>: the reads that take it, by their order; the others by ballots
+            uint64_t mask = strtoull(tl + 17, NULL, 16); uint32_t *map = malloc(code[3] * 4), *d = malloc(2 * nw * 4); int nc_ = 0; size_t dk = map && d ? spv_btree_twins(code, nw, ts, map, d, 2 * nw, mask, &nc_) : 0; free(map);
+            if (dk) { was = code[3]; free(o); o = d; k = dk; code = o; nw = k; free(ts); ts = malloc(SPV_BTREE_SCRATCH(code[3]) * 4); reads = ts ? spv_btree_count(code, nw, ts, &tsites) : 0;
+                      for (int c = 0; c < nc_; c++) byb += c > 63 || !(mask >> c & 1); }
+            else { free(d); RED_ONCE(167, "%s: its reads of other lanes are not in functions spv_btree.h can double: all of them by broadcasts", what); } }
+        size_t cap = nw + (was ? SPV_BTREE_ROOM_MIXED(tsites) : SPV_BTREE_ROOM(tsites)); uint32_t *t = reads ? malloc(cap * 4) : NULL; size_t tk = t ? spv_btree(code, nw, ts, t, cap, tsites, was) : 0;
+        if (tk) { free(o); o = t; k = tk; } else { free(t); reads = 0; }
+        free(ts);
+    }
+    if (!k) return 0;
+    static _Atomic int logged;
+    if (!atomic_exchange(&logged, 1)) LOG("[vk] driver %u.%u.%u: compute shuffles from a fixed lane of their warp read as two broadcasts and a select (DM_SPV_BCAST=0: through workgroup memory). First: %s, %d and %d calls",
+        g_vk.props.driverVersion >> 22, g_vk.props.driverVersion >> 12 & 0x3ff, g_vk.props.driverVersion & 0xfff, what, sites, calls);
+    if (vk_debug()) LOG("[vk] %s: %d shuffles and %d helper calls as broadcasts, %d calls left, %zu reads through a broadcast of every lane, %d by ballots", what, sites, calls, left, reads - (size_t)byb, byb);
+    *out = o; t_bcast = 1; return k;
+}
 static size_t spv_fit_shlds(const uint32_t *code, size_t nw, const char *what, uint32_t **out) {
     *out = NULL;
-    int sh = shlds_on() && (g_sg_stages & VK_SHADER_STAGE_COMPUTE_BIT) && !shlds_kept(what) ? spv_shlds_count(code, nw) : 0;
+    int sh = shlds_on() && !t_bcast && (g_sg_stages & VK_SHADER_STAGE_COMPUTE_BIT) && !shlds_kept(what) ? spv_shlds_count(code, nw) : 0;
     if (!sh) return 0;
     size_t cap = nw + SPV_SHLDS_EXTRA + (size_t)SPV_SHLDS_SITE * (size_t)sh; uint32_t *o = malloc(cap * 4), *s = malloc((size_t)SPV_SHLDS_SCRATCH * code[3] * 4); int ns = 0, why = 0;
     size_t k = o && s ? spv_shlds(code, nw, (uint32_t)tgs_limit(), shlds_on() - 1, s, o, cap, &ns, &why) : 0;
@@ -1193,6 +1247,7 @@ static void ds_count(const VkDescriptorSetLayoutBinding *b, uint32_t nb, uint16_
         out[i] = (uint16_t)(n > 0xffff ? 0xffff : n); }
 }
 static int upsq_match(const vshader *s); static int upsq_run(const vshader *s); static void upsq_post(const vshader *s);   // gfx_vk_upsq.inc
+static void up_sharp_find(vshader *s); static const void *up_sharp_bank(const vshader *s, const void *src, uint8_t *bank);   // the network's sharpening (there)
 static int npu_run(const vshader *s, VkDescriptorSet set, const uint32_t *dyn, const uint32_t g[3], VkPipeline whole, VkPipelineLayout wpl);   // gfx_vk_npu.inc
 static int ndve_role(const char *key); static int ndve_run(const vshader *s); static int ndve_mode(void);   // gfx_vk_upsq.inc: the movie network's picture through
 static vtex *g_upsq_src, *g_upsq_dst; static VkImageView g_upsq_src_iv;   // a listed upscaler's input and output, as stage_set binds them for the dispatch at hand (gfx_vk_upsq.inc)
@@ -1280,7 +1335,7 @@ static vshader *sh_make(vshader *s) {   // sh_get: s new in the map, under g_shm
     for (int i = 0; a && i < a->n && s->nsb < 16; i++) { const jv *o = &a->kid[i]; s->sb[s->nsb++] = (rb_sbuf){js_int(o, "binding", 0), js_int(o, "slot", 0), js_int(o, "cb_slot", 0), js_int(o, "cb_offset", 0), js_int(o, "flags", 0)}; }
     for (int i = 0; i < s->nsb; i++) if (s->sb[i].cb_slot == DMSH_GMEM_MAP_CB_SLOT) s->gm = s->gm > 1 || s->sb[i].cb_off == DMSH_GMEM_LOG_CB_OFFSET ? 2 : 1;
     rb_tex_read(js_get(&r, "textures"), s->tx, &s->ntx, 64); rb_tex_read(js_get(&r, "images"), s->im, &s->nim, 16); rb_tex_f1d(js_get(&r, "fetch1d"), s->tx, s->ntx);
-    s->upsq = (uint8_t)upsq_match(s); if (!s->upsq) s->upsq = (uint8_t)ndve_role(s->key);   // an upscaler network to replace: listed (1), or by its interface (2; gfx_vk_upsq.inc)
+    s->upsq = (uint8_t)upsq_match(s); if (s->upsq) up_sharp_find(s); else s->upsq = (uint8_t)ndve_role(s->key);   // an upscaler network to replace: listed (1), or by its interface (2; gfx_vk_upsq.inc)
     // the texture and sampler pools read by ID (handle 0x40000000, the arrays as long as the ID ranges) are the pool set's, not the stage's (spv_pool.h); the first such shader
     // starts the pool set, so a game without one never makes it
     int haspool = 0; for (int i = 0; i < s->ntx; i++) haspool |= s->tx[i].handle == 0x40000000 && s->tx[i].cbuf_slot == 0 && s->tx[i].array > 32;
@@ -1757,12 +1812,15 @@ static VkSampler (*g_scache)[2];   // each sampler ID's VkSampler (no shadow / s
 static pthread_mutex_t g_reg_mu = PTHREAD_MUTEX_INITIALIZER;
 // The texture IDs registered since the pool set's last sync (gfx_vk_pool.inc pool_sync, which takes them under g_reg_mu); g_treg_dirty_all: more than the list holds
 static int *g_treg_dirty; static uint32_t g_ntreg_dirty, g_treg_dirty_cap; static int g_treg_dirty_all, g_treg_dirty_on;
+static pool_ids g_treg_ids; static int g_treg_ids_on;   // the IDs registered for each storage and description (pool_ids.h), once the pool set is on; under g_reg_mu
+static uint64_t treg_key(const treg_t *r) { if (!r->ok || !r->t.pool || r->t.d.target == NVN_TEXTURE_TARGET_BUFFER) return 0; share_key k = share_of(&r->t); return pool_ids_key(&k, sizeof k); }
 static void reg_tex(int id, const tex_t *t, const view_t *v) {
     if (id < 0) return;
     pthread_mutex_lock(&g_reg_mu);
     if (id >= g_ntreg) { int n = id + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
     treg_t *r = &g_treg[id]; if (t) { r->t = *t; r->ok = 1; } else r->ok = 0;
     r->has_v = v != NULL; if (v) r->v = *v;
+    if (g_treg_ids_on) pool_ids_set(&g_treg_ids, id, treg_key(r));
     if (g_treg_dirty_on && !g_treg_dirty_all) {
         if (g_ntreg_dirty == g_treg_dirty_cap) { uint32_t n = g_treg_dirty_cap ? 2 * g_treg_dirty_cap : 1024; int *q = n <= 65536 ? realloc(g_treg_dirty, n * sizeof *q) : NULL;
             if (q) { g_treg_dirty = q; g_treg_dirty_cap = n; } else g_treg_dirty_all = 1; }
@@ -2549,6 +2607,40 @@ static void lin_writeback(int i) {   // attachment i of the pass that ends
         if (P.snap[i] && P.snap_dst[i] == dst && P.snap_n[i] == pitch * rows) { *(lsnap_on() ? &w->snap : &w->dsnap) = P.snap[i]; w->snap_cap = P.snap_cap[i]; P.snap[i] = NULL; P.snap_cap[i] = 0; } }
     static int nlog; if (nlog++ < 4) LOG("[vk] linear render target s%llu %ux%u (format %#x) written back to guest memory after its pass", (unsigned long long)v->serial, v->w, v->h, v->desc.format);
 }
+// A block-linear target in a pool the CPU can use is written back too (tile_wb.h): each pass notes the level it drew, and the chunk's end copies the noted levels out, once a
+// texture however many passes drew its levels, so no pass is cut for it. DM_VK_TILEDWB=0 (env.txt): not written back, as before
+static int tiledwb_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_TILEDWB"); v = !(e && *e == '0'); if (!v) LOG("[vk] DM_VK_TILEDWB=0: what the GPU draws into block-linear textures is not written into their storage, as before"); } return v; }
+static void tw_note(int i) {   // attachment i of the pass that ends
+    vtex *v = P.cv[i]; uint32_t lv = P.clv[i];
+    if (!v->pool || !v->store || (((const pool_t *)v->pool)->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL))) return;
+    if (v->conv || v->aspect != VK_IMAGE_ASPECT_COLOR_BIT || v->type != VK_IMAGE_TYPE_2D || v->samples != VK_SAMPLE_COUNT_1_BIT || v->layers != 1 || P.cly[i] || lv >= TWB_LEVELS || !twb_ok(&v->desc)) return;
+    int bw, bh; if ((v->rbx ? 2 : fmt_bytes(v->fmt)) != nvn_fmt_bpb(v->desc.format, &bw, &bh) || v->w != v->desc.width || v->h != v->desc.height) return;   // held in another format or size than its storage's
+    if (twb_steady(&v->tw_last, &v->tw_run, atomic_load(&g_presents) + 1)) { g_tw_steady++; return; }
+    if (v->pkg) { g_tw_pkg++; static int nlog; if (nlog++ < 4) LOG("[vk] drawn texture s%llu %ux%u (format %#x, %u levels) is uploaded from its storage: not written back", (unsigned long long)v->serial, v->w, v->h, v->desc.format, v->levels);
+        return; }   // (writing its storage would upload it again after every pass)
+    int k = 0; while (k < C->ntw && C->tw[k].img != v->img) k++;
+    if (k == C->ntw) {
+        if (C->ntw == C->ctw) { int n = C->ctw ? 2 * C->ctw : 16; void *p = realloc(C->tw, (size_t)n * sizeof *C->tw); if (!p) return; C->tw = p; C->ctw = n; }
+        nvn_texlayout L; nvn_tex_layout(&v->desc, &L); memset(&C->tw[k], 0, sizeof C->tw[k]); C->ntw++;
+        C->tw[k].img = v->img; C->tw[k].r = (twb_rec){.d = v->desc, .mem = (uint8_t *)(uintptr_t)v->store, .size = L.size, .rbx = v->rbx};
+        static int nlog; if (nlog++ < 4) LOG("[vk] drawn texture s%llu %ux%u (format %#x, %u levels) written into its storage at the end of its submission", (unsigned long long)v->serial, v->w, v->h, v->desc.format, v->levels);
+    }
+    C->tw[k].r.levels |= 1u << lv; C->tw[k].r.gs = v->gs;   // (its images live until the chunk completes: dead_add)
+}
+static void tw_record(void) {   // chunk_submit, its last pass ended; the chunk's closing barrier follows
+    if (C->open) { cb_barrier();
+        for (int k = 0; k < C->ntw; k++) {
+            twb_rec *r = malloc(sizeof *r); if (!r) continue;
+            *r = C->tw[k].r; stg_sl s = stg_take(twb_plan(r), 16); if (!s.p) { free(r); continue; }
+            VkBufferImageCopy rg[TWB_LEVELS]; uint32_t n = 0;
+            for (uint32_t l = 0; l < TWB_LEVELS; l++) if (r->levels >> l & 1) { uint32_t w = r->d.width >> l, h = r->d.height >> l;
+                rg[n++] = (VkBufferImageCopy){.bufferOffset = s.off + r->off[l], .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1}, .imageExtent = {w ? w : 1, h ? h : 1, 1}}; }
+            vkCmdCopyImageToBuffer(C->cb, C->tw[k].img, VK_IMAGE_LAYOUT_GENERAL, s.b, n, rg);
+            wb_t *w = wb_add(); if (!w) { free(r); continue; }
+            *w = (wb_t){s.st, (size_t)s.off, (size_t)r->size, 1, (size_t)r->size, (size_t)r->size, r->mem, NULL, 0}; w->tw = r;
+        } }
+    C->ntw = 0;
+}
 static void rp_end(void) {
     if (!P.active) return;
     occl_end(); vkCmdEndRenderPass(C->cb); prof_pass_end(); P.active = 0; lsc_copy(1); if (dump_on()) dump_pass_end(); if (rdump_on()) rdump_pass_end();   // the profile's end timestamp after the pass: on a tiler the tiles' stores are part of it (a timestamp inside a pass is written per tile, and only the last tile's draws came before it)
@@ -2557,6 +2649,7 @@ static void rp_end(void) {
         else bcrt_copy(g_bcrt_pend[i].base, g_bcrt_pend[i].sh, g_bcrt_pend[i].lv, g_bcrt_pend[i].ly, 1);
         g_bcrt_pend[i].sh = NULL; }
     if (linwb_on()) for (int i = 0; i < 8; i++) if (P.cv[i]) lin_writeback(i);
+    if (tiledwb_on()) for (int i = 0; i < 8; i++) if (P.cv[i]) tw_note(i);
     lsnap_drop_all();   // what no write-back took
 }
 // a pass's target: drawn into in this present, how many presents in a row, and its beats (apipe_rule.h apr_note; apipe_ok). A target drawn for the first time takes the
@@ -3172,11 +3265,12 @@ static int lfail_has(char kind, const char *const sh[4]) {   // any thread, with
     pgd_rec r; pgd_make(&r, kind, g_vk.props.driverVersion, g_pgd_host, sh, 0);
     pthread_mutex_lock(&g_lfail_mu); int has = g_lfail.n && nvn_hm_get(&g_lfail, &r) != NULL; pthread_mutex_unlock(&g_lfail_mu); return has;
 }
+static int maps_full(void);   // gfx_vk_maps.inc
 static void lfail_add(char kind, const char *const sh[4]) {   // any thread, with or without g_bk
     if (!g_lfail_path[0]) return;
     pgd_rec r; pgd_make(&r, kind, g_vk.props.driverVersion, g_pgd_host, sh, 0);
     pthread_mutex_lock(&g_lfail_mu);
-    if (!nvn_hm_get(&g_lfail, &r)) { nvn_hm_put(&g_lfail, &r, (void *)1); pkg_skip_add(g_lfail_path, (const uint8_t *)&r, sizeof r); if (kind == 'm') atomic_fetch_add(&g_lfail_m, 1); }
+    if (!nvn_hm_get(&g_lfail, &r) && !maps_full()) { nvn_hm_put(&g_lfail, &r, (void *)1); pkg_skip_add(g_lfail_path, (const uint8_t *)&r, sizeof r); if (kind == 'm') atomic_fetch_add(&g_lfail_m, 1); }
     pthread_mutex_unlock(&g_lfail_mu);
 }
 static size_t g_ck_own;   // of ck_load's keys, the first this device's own list (what its play used), the rest the seed's
@@ -4959,7 +5053,7 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
                 continue; } }
         if (slot == 0) { bank_c0(nst, bank, base_inst); src = bank; n = 0x800; }
         else if (slot == 2) { if (!c2) bank_c2(nst, bank); src = c2 ? c2 : bank; n = C2_SIZE; }
-        else if (slot == DMSH_PUSH_BANK) { src = D.push[nst == 5]; n = DMSH_PUSH_SIZE; }   // NVN2 push constants: compute's block or the graphics stages' (OP_PUSH_CONST)   // c2 read as a constant buffer: 81 of Breath of the Wild's 19,592 shaders, none of a measured frame's
+        else if (slot == DMSH_PUSH_BANK) { src = D.push[nst == 5]; n = DMSH_PUSH_SIZE; if (s->sharp) src = up_sharp_bank(s, src, bank); }   // NVN2 push constants: compute's block or the graphics stages' (OP_PUSH_CONST)   // c2 read as a constant buffer: 81 of Breath of the Wild's 19,592 shaders, none of a measured frame's
         else if (slot == DMSH_CBSIZE_BANK) {   // the uniform slots' bound sizes in bytes (nvn_mtl.m NVN_RB_CBSIZE), which the translator's uniform reads compare with: past its slot's size a read gives 0, as Maxwell's constant buffers do
             memset(bank, 0, 16 * ((DMSH_CBSIZE_SLOTS + 3) / 4));
             for (int r = 0; r < DMSH_CBSIZE_SLOTS; r++) { const p_bind_buf *u = &D.ubo[nst][r]; uint32_t v = u->addr ? (u->size < 65536 ? (uint32_t)u->size : 65536) : 0; memcpy(bank + 4 * r, &v, 4); }

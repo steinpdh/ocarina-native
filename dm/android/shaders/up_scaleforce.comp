@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-FileCopyrightText: Copyright (c) 2020 BreadFish64
+// SPDX-License-Identifier: MIT
+// ScaleForce, the upscaler of BreadFish64's ScaleFish (dm/third_party/scaleforce), in place of a game's upscaler network (gfx_vk_upsq.inc, DM_VK_UPSCALER=scaleforce):
+// written anew as a compute pass. Nine bilinear samples a texel apart around the output pixel's centre; the colour distances of the outer eight to the middle one, each less
+// its opposite's, say on which side the picture differs more; the result is one more bilinear sample, moved the other way by at most what the distances allow. An edge gets
+// steeper that way with no value outside the neighbourhood's, so there is no ring around it; it does no sharpening of its own.
+// The original's shader writes its YCbCr matrix row by row into a mat3, which GLSL fills by columns, and takes the sum of what comes out instead of its length. The two
+// together cancel green and blue: its distance is the difference in red alone, and an edge between two greens or blues counts as flat. Here the distance is the length of the
+// YCbCr difference (BT.2020 weights), as its matrix was meant
+#include "up_common.h"
+const vec3 K = vec3(0.2627, 0.6780, 0.0593);
+float dist(vec3 a, vec3 b) {
+    vec3 d = a - b; float y = dot(d, K);
+    return length(vec3(y, (0.5 / (1.0 - K.b)) * (d.b - y), (0.5 / (1.0 - K.r)) * (d.r - y)));
+}
+void main() {
+    uvec2 up = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(up, pc.size))) return;
+    vec2 its = 1.0 / vec2(textureSize(src, 0)), uv = (vec2(up) + 0.5) / vec2(pc.size);
+    vec3 cc = textureLod(src, uv, 0.0).rgb;
+    #define AT(x, y) dist(cc, textureLod(src, uv + vec2(x, y) * its, 0.0).rgb)
+    vec4 a = vec4(AT(-1, 1), AT(0, 1), AT(1, 1), AT(1, 0)), b = vec4(AT(1, -1), AT(0, -1), AT(-1, -1), AT(-1, 0));   // each across from its own
+    const float W = 1.5;   // the original's weights of straight and diagonal neighbours, both 1.5
+    float total = dot(a + b, vec4(W));
+    vec3 c = cc;
+    if (total > 0.0) {
+        vec4 d = a - b;
+        vec2 off = (d.wy + d.zz + vec2(-d.x, d.x)) * W;   // in texels, towards the side that differs more
+        float lim = length(off) / total;   // (at most: thin lines would split otherwise)
+        c = textureLod(src, uv - clamp(off, vec2(-lim), vec2(lim)) * its, 0.0).rgb;
+    }
+    up_store(ivec2(up), c);
+}

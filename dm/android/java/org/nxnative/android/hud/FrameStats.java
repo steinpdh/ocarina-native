@@ -35,32 +35,6 @@ public final class FrameStats {
         return p99 > 0 ? 1000f / p99 : Float.NaN;
     }
 
-    /** The longest DRV value the overlay shows, in chars (the last one is the ellipsis) */
-    public static final int MAX_DRIVER = 18;
-
-    /**
-     * The short form of a GPU driver's label for the DRV row: every parenthesised group is removed, except that the inner text of the first one is kept when the text
-     * before it has no digit ("Turnip (27.0.0)" becomes "Turnip 27.0.0"); then the whole words Adreno, Driver and Vulkan (any case) and any word starting with "@" are
-     * dropped, spaces collapsed, and the result trimmed and capped at MAX_DRIVER chars, ending with an ellipsis
-     * ("Turnip Adreno Driver T30 (@Mr_Purple_666) (26.3.0-T30-1.4.359)" becomes "Turnip T30").
-     */
-    public static String shortDriver(String label) {
-        if (label == null) return "";
-        String s = label.trim();
-        int open = s.indexOf('(');
-        if (open >= 0) {
-            int close = s.indexOf(')', open);
-            String head = s.substring(0, open);
-            String inner = (close > open ? s.substring(open + 1, close) : s.substring(open + 1)).trim();
-            String rest = close > open ? s.substring(close + 1) : "";
-            rest = rest.replaceAll("\\([^)]*\\)?", " ");
-            s = head.matches(".*\\d.*") || inner.isEmpty() ? head + " " + rest : head + " " + inner + " " + rest;
-        }
-        s = s.replaceAll("(?i)(^|\\s)(adreno|driver|vulkan|@\\S*)(?=\\s|$)", " ");
-        s = s.replaceAll("\\s+", " ").trim();
-        return s.length() > MAX_DRIVER ? s.substring(0, MAX_DRIVER - 1) + '\u2026' : s;
-    }
-
     /** 0 when the frame took up to 115 % of the target, 2 from twice the target, else 1 */
     public static int level(float ms, float target) {
         if (ms <= target * 1.15f) return 0;

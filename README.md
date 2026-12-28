@@ -42,7 +42,7 @@ translated for it. You bring your own copy of your game, the handheld prepares t
   Experimental: AYN's Snapdragon 8 Gen 2 handhelds (Odin 2, Odin 2 Mini, Odin 2 Portal, Thor); an Odin 2 Portal runs the game at about 20 to 40 fps on their
   defaults, depending on the place. The game's screen says which of the two your device is; any other is not tested but may play. Mali GPUs are not supported. The NPU upscaler needs a Snapdragon 8 Elite
   or 8 Gen 2, and the NPU switch an AYN handheld.
-- **Free space:** about 8 GB besides the `.nup` while the device prepares the game, about 4 GB kept once it is ready, and about half a gigabyte for the shaders'
+- **Free space:** about 10 GB besides the `.nup` while the device prepares the game, about 4 GB kept once it is ready, and about half a gigabyte for the shaders'
   cache after the first start.
 - **The app:** grab it in [Releases](https://github.com/steinpdh/ocarina-native/releases), or build it ([Building the app](docs/android.md#building-the-app)).
 
@@ -68,13 +68,15 @@ in-game menu. A new game starts with:
 | 3D resolution | 1440x810 (75 %, Original: the game's original size) | 1707x960, 1280x720, 960x540, Dynamic |
 | Frame rate | 30 fps | Unlocked, or a fixed rate the screen shows evenly (60, 40, 30, 24 or 20 fps on a 120 Hz screen) |
 | Shadow quality | Medium: 1600 px shadow maps, as a docked Switch 2 | Low: 1000 px, as in handheld mode; High: 3072 px |
-| Upscaler | Game's own | Bicubic, Snapdragon GSR, AMD FSR 1 |
+| Upscaler | Game's own | Bicubic, Snapdragon GSR, AMD FSR 1, ScaleForce |
+| Game's sharpening | 100 % (as the game made it) | 0 % (off) up to 100 %, with the game's own upscaler |
 | Anti-aliasing | Original | Original + FXAA |
 | Performance overlay | Off | Frame rate, Full |
 | Overlay transparency | 0 % (a solid background) | up to 100 % (the numbers alone over the game) |
 | Keep the GPU clock up | Off | On (Adreno) |
 | Fast CPU cores for rendering | On | Off (devices whose CPU cores differ in speed) |
-| Controller face buttons | By position | By label |
+| Start with the game | Off | On (the app's icon starts the game, without the launcher) |
+| Controller face buttons | By position | By label, Custom (each button on its own) |
 | Game rumble | On | Off |
 | Rumble strength | 100 % | 0 % up to 300 % |
 | Game's upscaler on the NPU | Off until set up | On (Snapdragon 8 Elite or 8 Gen 2) |

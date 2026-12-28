@@ -222,7 +222,7 @@ void hid_keys_init(void) {
 //   switch read at the time of use, "peek <address> <count>" logs that many floats of guest memory, "memdump <address> <bytes> <path>" saves guest memory to a file,
 //   "drag <x0> <y0> <x1> <y1> [seconds=0.3]" moves one finger in a straight line between the two normalized picture points over that time and lifts it, "dump" logs what each
 //   guest thread waits on and the graphics wait points (crash_dump_now), "crash" faults on purpose (the crash handler's test), "upscaler <name>" picks the upscaler as the
-//   in-game menu does (game, bicubic, sgsr, fsr or bilinear; dm_gfx_upscaler), "#…" is ignored. Look at a screen, decide, press, look again: menus whose timing moves from run
+//   in-game menu does (game, bicubic, sgsr, fsr, scaleforce or bilinear; dm_gfx_upscaler), "#…" is ignored. Look at a screen, decide, press, look again: menus whose timing moves from run
 //   to run (loading) need no blind timed script. (Upstream's Metal-only commands, passdump, texdump, texlist, texraw and restop, and "program <n>", went on 2026-12-16)
 static int ctl_rd(uint64_t a, void *out, size_t n) { vm_size_t got = 0; return a >= 0x1000 && vm_read_overwrite(mach_task_self(), (vm_address_t)a, n, (vm_address_t)out, &got) == KERN_SUCCESS && got == n; }
 // "peek <guest address> <count>": count floats (and their bits) from guest memory, read safely, to the log

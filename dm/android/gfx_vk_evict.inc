@@ -12,6 +12,10 @@
 // - Overwritten: a shared image that another shared image over its storage was written as since its last lookup, with no lookup for DM_VK_IMAGE_EVICT_ALIAS_AGE
 //   presents (default EV_ALIAS_AGE). On the console that write landed in the same memory, so this image's content is gone there too; its next lookup makes it
 //   again as a first one does (filled from its storage where tex_init_fill can, else zero).
+// - Moved: an overwritten image whose target the game makes elsewhere in the pool now (an image of the same description made there after its last lookup: ie_moved) goes
+//   after EV_MOVED_AGE presents instead, looked for every EV_MOVED_AGE presents while EV_MOVED_MIN shared images have been made since the last look. When the square of
+//   Castle Town's market comes into view the game moves some 27 targets a frame for 1.5 s, about 50 MB; kept for 30 to 60 presents they took 1.5 GB, 27 new blocks of the
+//   image heap of 46 ms each on the Ayn Odin 3, and while the driver made one, a new image took the replay 15-27 ms. DM_VK_IMAGE_EVICT_MOVED=0: at EV_ALIAS_AGE, as before
 // Over the byte budget (ev_budget: DM_VK_IMAGE_BUDGET_MB, none unless it is set; checked at every present, scans every EV_EVERY_PRESSED presents while over it),
 // clean images go after EV_BUDGET_AGE presents without a lookup instead of EV_AGE (overwritten ones already go at EV_ALIAS_AGE, the shorter), the least recently looked up first, until the image memory is 90 % of the
 // budget (img_evict.h ie_budget_target, ie_pick). The ages work by time and the budget by bytes: a game that makes images faster than they age is held under it. Nothing
@@ -28,6 +32,8 @@
 #define EV_AGE 600
 #define EV_ALIAS_AGE 30
 #define EV_EVERY 30
+#define EV_MOVED_AGE 4
+#define EV_MOVED_MIN 16
 #define EV_EVERY_PRESSED 10
 #define EV_BUDGET_AGE 60   // an image looked up in the last 60 presents is likely to be looked up again (in-flight chunks are dead_add's: it keeps an evicted image until they complete)
 #define EV_LOW_AGE 150     // clean images' age while the device's memory is low (gfx_vk_mpress.inc), and critical: 5 and 2 s at 30 fps
@@ -37,7 +43,9 @@ static uint64_t ev_env(const char *name, long def) { const char *e = getenv(name
 static uint64_t ev_age(void) { static uint64_t a; if (!a) a = ev_env("DM_VK_IMAGE_EVICT_AGE", EV_AGE); return a; }
 static int ev_log(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_IMAGE_EVICT_LOG"); v = e && *e == '1'; } return v; }
 static uint64_t ev_alias_age(void) { static uint64_t a; if (!a) a = ev_env("DM_VK_IMAGE_EVICT_ALIAS_AGE", EV_ALIAS_AGE); return a; }
-static uint64_t g_ev_n[5], g_ev_bytes[5], g_ev_back, g_ev_press_scans;   // images evicted and their bytes (clean, overwritten, over the byte budget, clean at the shorter age of memory pressure), evicted storage made again; scans at that age (cumulative)
+static int ev_moved_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_IMAGE_EVICT_MOVED"); v = !(e && *e == '0'); if (!v) LOG("[vk] DM_VK_IMAGE_EVICT_MOVED=0: a moved target's old image stays as long as any overwritten one"); } return v; }
+static uint64_t g_ev_n[6], g_ev_bytes[6], g_ev_back, g_ev_press_scans;   // images evicted and their bytes (clean, overwritten, over the byte budget, clean at the shorter age of memory pressure, a drained block's, moved), evicted storage made again; scans at that age (cumulative)
+static uint64_t g_ev_mscans, g_ev_mns, g_ev_mmax;   // the looks for moved targets alone, their time and the longest (ns)
 static uint64_t g_ev_bscans, g_ev_bshort;   // the budget's scans that chose images, and those that could not get under it
 static nvn_hmap g_ev_store = {.klen = 8};   // the storage of evicted images not made again yet: the lookup that makes one again counts it (ev_made)
 static void ev_made(vtex *v) { uint64_t k = (uint64_t)(uintptr_t)v->store; if (k && g_ev_store.n && nvn_hm_del(&g_ev_store, &k)) g_ev_back++; }
@@ -54,16 +62,17 @@ static uint64_t ev_budget(void) {
     else LOG("[vk] image eviction: no byte budget (%s)", !ev_on() ? "off: DM_VK_IMAGE_EVICT=0" : "DM_VK_IMAGE_BUDGET_MB unset or 0");
     return b;
 }
-static void ev_overwritten(uint64_t now, uint64_t age, uint8_t as) {   // the shared images another one over their storage overwrote (ie_sweep), marked as
+static uint64_t ev_desc(const nvn_texdesc *d) { const uint8_t *b = (const uint8_t *)d; uint64_t h = 0xcbf29ce484222325ull; for (size_t i = 0; i < sizeof *d; i++) h = (h ^ b[i]) * 0x100000001b3ull; return h; }
+static void ev_overwritten(uint64_t now, uint64_t age, uint8_t as) {   // the shared images another one over their storage overwrote (ie_sweep), marked as; 8: only the moved ones (ie_moved)
     if (!g_share.n) return;
     ie_ent *e = malloc((size_t)g_share.n * sizeof *e); uint8_t *mark = malloc(g_share.n); if (!e || !mark) { free(e); free(mark); return; }
     uint32_t n = 0;
     for (uint32_t i = 0; i < g_share.cap && n < g_share.n; i++) {
         vtex *v = g_share.vals[i]; if (!v) continue;
         share_key k; memcpy(&k, g_share.keys + (size_t)i * g_share.klen, sizeof k);
-        nvn_texlayout L; nvn_tex_layout(&k.d, &L); e[n++] = (ie_ent){k.pool, k.off, k.off + (int64_t)(L.size ? L.size : 1), v->last_present, v->last_w, v};
+        nvn_texlayout L; nvn_tex_layout(&k.d, &L); e[n++] = (ie_ent){k.pool, k.off, k.off + (int64_t)(L.size ? L.size : 1), v->last_present, v->last_w, v, v->born, as == 8 ? ev_desc(&k.d) : 0};
     }
-    ie_sweep(e, n, now, age, mark);
+    ie_sweep(e, n, now, age, mark); if (as == 8) ie_moved(e, n, mark);
     for (uint32_t i = 0; i < n; i++) { vtex *v = e[i].p; if (mark[i] && !v->evict) v->evict = as; }
     free(e); free(mark);
 }
@@ -116,10 +125,13 @@ static void ev_drain(uint64_t now) {
     }
 }
 static void vt_evict(void) {   // under g_bk, at a present
-    static uint64_t last; uint64_t now = atomic_load(&g_presents);
+    static uint64_t last, mlast, made; uint64_t now = atomic_load(&g_presents);
     if (!ev_on()) return;
+    int moved = now - mlast >= EV_MOVED_AGE && g_share_made - made >= EV_MOVED_MIN && ev_moved_on(), due = 1; uint64_t t0 = 0;
     uint64_t target = ie_budget_target(g_im_live, ev_budget());   // (UINT64_MAX: within the budget)
-    if (now - last < (target != UINT64_MAX || g_mp_level ? EV_EVERY_PRESSED : EV_EVERY)) return;
+    if (now - last < (target != UINT64_MAX || g_mp_level ? EV_EVERY_PRESSED : EV_EVERY)) { if (!moved) return; due = 0; }
+    if (moved) { mlast = now; made = g_share_made; if (!due) t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC); ev_overwritten(now, EV_MOVED_AGE, 8); }
+    if (due) {
     last = now;
     uint64_t age = mp_age(g_mp_level, ev_age(), EV_LOW_AGE, EV_CRIT_AGE);   // (shorter while the device's memory is low: gfx_vk_mpress.inc)
     if (age < ev_age()) g_ev_press_scans++;
@@ -128,13 +140,14 @@ static void vt_evict(void) {   // under g_bk, at a present
     ev_overwritten(now, ev_alias_age(), 3);
     if (target != UINT64_MAX) ev_over_budget(now, target);
     ev_drain(now);   // a packaged textures' block whose few images go, so that it empties (gfx_vk_iheap.inc)
+    }
     size_t nt = 0, ns = 0;
     for (uint32_t i = 0; i < g_tex.cap; i++) { vtex *v = g_tex.vals[i]; if (v && v->evict) nt++; }
     for (uint32_t i = 0; i < g_share.cap; i++) { vtex *v = g_share.vals[i]; if (v && v->evict) ns++; }
     if (ev_log()) LOG("[vk] image eviction at present %llu: %llu images, %.0f MB alive before it, %zu objects' and %zu shared entries chosen; %llu evicted so far; %s the %llu MB byte budget",
                       (unsigned long long)now, (unsigned long long)g_im_n, g_im_live / 1048576.0, nt, ns, (unsigned long long)(g_ev_n[0] + g_ev_n[1] + g_ev_n[2] + g_ev_n[3]),
                       target != UINT64_MAX ? "over" : "within", (unsigned long long)(ev_budget() >> 20));
-    if (!nt && !ns) return;
+    if (!nt && !ns) { if (t0) { g_ev_mscans++; g_ev_mns += clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0; } return; }
     // the keys first, then the deletions: a deletion moves later entries of its probe chain (nvn_hm_del), so the tables are not walked while they change
     uint64_t *tk = nt ? malloc(nt * sizeof *tk) : NULL; share_key *sk = ns ? malloc(ns * sizeof *sk) : NULL;
     if ((nt && !tk) || (ns && !sk)) { free(tk); free(sk); for (uint32_t i = 0; i < g_tex.cap; i++) if (g_tex.vals[i]) ((vtex *)g_tex.vals[i])->evict = 0;
@@ -142,7 +155,7 @@ static void vt_evict(void) {   // under g_bk, at a present
     size_t a = 0, b = 0;
     for (uint32_t i = 0; i < g_tex.cap && a < nt; i++) { vtex *v = g_tex.vals[i]; if (v && v->evict) memcpy(&tk[a++], g_tex.keys + (size_t)i * g_tex.klen, 8); }
     for (uint32_t i = 0; i < g_share.cap && b < ns; i++) { vtex *v = g_share.vals[i]; if (v && v->evict) memcpy(&sk[b++], g_share.keys + (size_t)i * g_share.klen, sizeof *sk); }
-    #define EV_NOTE(v) do { if ((v)->evict == 1 || (v)->evict >= 3) { int c_ = (v)->evict == 3 ? 1 : (v)->evict == 4 ? 2 : (v)->evict == 6 ? 3 : (v)->evict == 7 ? 4 : 0; (v)->evict = 2; g_ev_n[c_]++; g_ev_bytes[c_] += (v)->mem_bytes; \
+    #define EV_NOTE(v) do { if ((v)->evict == 1 || (v)->evict >= 3) { int c_ = (v)->evict == 3 ? 1 : (v)->evict == 4 ? 2 : (v)->evict == 6 ? 3 : (v)->evict == 7 ? 4 : (v)->evict == 8 ? 5 : 0; (v)->evict = 2; g_ev_n[c_]++; g_ev_bytes[c_] += (v)->mem_bytes; \
                                 uint64_t k_ = (uint64_t)(uintptr_t)(v)->store; if (k_) nvn_hm_put(&g_ev_store, &k_, (void *)1); } } while (0)
     g_vd_on = 1;   // their views, framebuffers and pool elements in one pass over each table (vt_destroy_flush)
     for (size_t j = 0; j < a; j++) { vtex *v = nvn_hm_del(&g_tex, &tk[j]); if (!v) continue; EV_NOTE(v); g_vt_gen++; vt_unref(v); }   // a packaged one goes with its last object
@@ -150,13 +163,17 @@ static void vt_evict(void) {   // under g_bk, at a present
     vt_destroy_flush();
     #undef EV_NOTE
     free(tk); free(sk);
+    if (t0) { uint64_t dt = clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0; g_ev_mscans++; g_ev_mns += dt; if (dt > g_ev_mmax) g_ev_mmax = dt; }
 }
 static void ev_stat(void) {   // the periodic line (mtl_mem_stat)
-    LOG("[vk] image memory: %llu images, %.0f MB; evicted clean %llu (%.0f MB, %llu presents without a lookup), overwritten %llu (%.0f MB, %llu presents), over the %llu MB byte budget %llu (%.0f MB, "
+    LOG("[vk] image memory: %llu images, %.0f MB; evicted clean %llu (%.0f MB, %llu presents without a lookup), overwritten %llu (%.0f MB, %llu presents), moved %llu (%.0f MB, %d presents; %llu looks of %.2f ms, the longest %.1f), over the %llu MB byte budget %llu (%.0f MB, "
         "at %llu scans, %llu of them short of it), under memory pressure %llu (%.0f MB, at %llu scans), %llu of them made again (cumulative; DM_VK_IMAGE_EVICT%s)",
         (unsigned long long)g_im_n, g_im_live / 1048576.0, (unsigned long long)g_ev_n[0], g_ev_bytes[0] / 1048576.0, (unsigned long long)ev_age(), (unsigned long long)g_ev_n[1], g_ev_bytes[1] / 1048576.0,
-        (unsigned long long)ev_alias_age(), (unsigned long long)(ev_budget() >> 20), (unsigned long long)g_ev_n[2], g_ev_bytes[2] / 1048576.0, (unsigned long long)g_ev_bscans,
+        (unsigned long long)ev_alias_age(), (unsigned long long)g_ev_n[5], g_ev_bytes[5] / 1048576.0, EV_MOVED_AGE, (unsigned long long)g_ev_mscans, g_ev_mscans ? g_ev_mns / 1e6 / (double)g_ev_mscans : 0., g_ev_mmax / 1e6, (unsigned long long)(ev_budget() >> 20), (unsigned long long)g_ev_n[2], g_ev_bytes[2] / 1048576.0, (unsigned long long)g_ev_bscans,
         (unsigned long long)g_ev_bshort, (unsigned long long)g_ev_n[3], g_ev_bytes[3] / 1048576.0, (unsigned long long)g_ev_press_scans, (unsigned long long)g_ev_back, ev_on() ? "" : "=0: off");
     LOG("[vk] GPU-written storage (gpu_store.h): %llu stamps protecting an image's pages, %llu textures taken from storage the CPU wrote over a GPU-written image since (cumulative)",
         (unsigned long long)g_ws_stamps, (unsigned long long)g_ws_newer);
+    LOG("[vk] drawn textures written into their storage (tile_wb.h): %llu (%.1f MB, %.1f ms of the completion thread, the longest %.2f), %llu left to what the game wrote there since; not written back: %llu passes into targets drawn every frame, "
+        "%llu into textures uploaded from their storage (cumulative)", (unsigned long long)atomic_load(&g_tw_n), atomic_load(&g_tw_bytes) / 1048576.0, atomic_load(&g_tw_ns) / 1e6, atomic_load(&g_tw_max) / 1e6,
+        (unsigned long long)atomic_load(&g_tw_left), (unsigned long long)g_tw_steady, (unsigned long long)g_tw_pkg);
 }

@@ -1,5 +1,5 @@
 diff --git a/dm/android/CMakeLists.txt b/dm/android/CMakeLists.txt
-index 9083b9e48762..d56c39864886 100644
+index ea8125b..93a9105 100644
 --- a/dm/android/CMakeLists.txt
 +++ b/dm/android/CMakeLists.txt
 @@ -58,7 +58,7 @@ list(GET GLSLC 0 GLSLC)
@@ -8,7 +8,7 @@ index 9083b9e48762..d56c39864886 100644
  # up_*.comp: the upscalers in place of a game's network (gfx_vk_upsq.inc); up_easu.comp includes AMD's FSR 1 headers (dm/third_party/fidelityfx-fsr1)
 -foreach(s ds_copy.vert ds_copy_export.frag ds_copy_bits.frag bc_decode.comp gmem_test.comp gmem_test_noptr.comp gmem_probe.comp upscale_square.comp ndve_resample.comp
 +foreach(s ds_copy.vert ds_copy_export.frag ds_copy_bits.frag bc_decode.comp gmem_test.comp gmem_test_noptr.comp gmem_probe.comp gmem_probe_bc.comp upscale_square.comp ndve_resample.comp
-           up_bicubic.comp up_sgsr.comp up_easu.comp up_rcas.comp up_fxaa.comp hud.vert hud.frag)
+           up_bicubic.comp up_sgsr.comp up_easu.comp up_rcas.comp up_scaleforce.comp up_fxaa.comp hud.vert hud.frag)
    add_custom_command(OUTPUT ${GEN}/shaders/${s}.inc
      COMMAND ${GLSLC} --target-env=vulkan1.1 -O -mfmt=c -I ${DM}/third_party/fidelityfx-fsr1 ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s} -o ${GEN}/shaders/${s}.inc
 @@ -118,7 +118,7 @@ target_include_directories(dmhost_app PRIVATE $<TARGET_PROPERTY:dmcore,INTERFACE
@@ -21,7 +21,7 @@ index 9083b9e48762..d56c39864886 100644
  target_compile_options(nxloader PRIVATE -O2 -Wall -fvisibility=hidden)
  target_link_libraries(nxloader log android dl)
 diff --git a/dm/android/front_android.c b/dm/android/front_android.c
-index 6bd665dbed7d..dd49bb4c314e 100644
+index 7b8e50b..e0608ff 100644
 --- a/dm/android/front_android.c
 +++ b/dm/android/front_android.c
 @@ -111,6 +111,7 @@ static const char *env_twin(const char *key) { return !strcmp(key, "DM_RENDER_RO
@@ -41,7 +41,7 @@ index 6bd665dbed7d..dd49bb4c314e 100644
          const char *rt = getenv("DM_RUMBLE_TEST");   // env.txt: a game's vibration, as hle_hid.c sends it: both motors at 0.8 for half a second, then off
          if (rt && atoi(rt)) {
              dm_vibration_update u[2] = {{0, 0, {0.8f, 160, 0.8f, 320}}, {0, 1, {0.8f, 160, 0.8f, 320}}}; dm_haptics_send(u, 2); LOG("rumble check: on");
-@@ -444,10 +445,12 @@ static void vk_window_first(ANativeWindow *w) {
+@@ -445,10 +446,12 @@ static void vk_window_first(ANativeWindow *w) {
  }
  
  // ---------- Status picture: text drawn with android.graphics (JNI) into a bitmap, copied into the staging buffer ----------
@@ -55,7 +55,7 @@ index 6bd665dbed7d..dd49bb4c314e 100644
      jclass cfg = (*e)->FindClass(e, "android/graphics/Bitmap$Config"), bmp = (*e)->FindClass(e, "android/graphics/Bitmap");
      jclass cv = (*e)->FindClass(e, "android/graphics/Canvas"), pt = (*e)->FindClass(e, "android/graphics/Paint");
      if (!cfg || !bmp || !cv || !pt) { (*e)->ExceptionClear(e); return 0; }
-@@ -463,6 +466,14 @@ static int status_canvas(uint32_t w, uint32_t h) {
+@@ -464,6 +467,14 @@ static int status_canvas(uint32_t w, uint32_t h) {
      g_drawRRect = (*e)->GetMethodID(e, cv, "drawRoundRect", "(FFFFFFLandroid/graphics/Paint;)V");
      g_setColor = (*e)->GetMethodID(e, pt, "setColor", "(I)V");
      g_setTextSize = (*e)->GetMethodID(e, pt, "setTextSize", "(F)V");
@@ -70,7 +70,7 @@ index 6bd665dbed7d..dd49bb4c314e 100644
      return 1;
  }
  static void text(const char *s, float x, float y, float size, uint32_t argb) {
-@@ -470,6 +481,28 @@ static void text(const char *s, float x, float y, float size, uint32_t argb) {
+@@ -471,6 +482,28 @@ static void text(const char *s, float x, float y, float size, uint32_t argb) {
      (*e)->CallVoidMethod(e, g_paint, g_setColor, (jint)argb); (*e)->CallVoidMethod(e, g_paint, g_setTextSize, (jfloat)size);
      (*e)->CallVoidMethod(e, g_canvas, g_drawText, js, (jfloat)x, (jfloat)y, g_paint); (*e)->DeleteLocalRef(e, js);
  }
@@ -99,7 +99,7 @@ index 6bd665dbed7d..dd49bb4c314e 100644
  static void rect(float x0, float y0, float x1, float y1, uint32_t argb) {
      JNIEnv *e = g_env; if (!g_drawRect) return;
      (*e)->CallVoidMethod(e, g_paint, g_setColor, (jint)argb); (*e)->CallVoidMethod(e, g_canvas, g_drawRect, (jfloat)x0, (jfloat)y0, (jfloat)x1, (jfloat)y1, g_paint);
-@@ -510,14 +543,20 @@ static float prep_draw(float u, float y) {
+@@ -511,14 +544,20 @@ static float prep_draw(float u, float y) {
      snprintf(line, sizeof line, "%s of %s pipelines  \u00b7  %d min so far%s", a, b, (int)(s / 60.0), left);
      text(line, u, y, 0.55f * u, 0xFFE0E0E0); y += 0.75f * u;
      text("Once after installing, a driver change or some updates. You can leave and come back: what is done is kept.", u, y, 0.45f * u, 0xFFA0A0A0); y += 0.6f * u;
@@ -127,11 +127,11 @@ index 6bd665dbed7d..dd49bb4c314e 100644
  // Play now from the start screen: A or Start (as the controller's face buttons are set), or a tap on its button. The key's release starts it, so the game never sees it.
  // Taps come from the touch controls' window (Gamepad.java, n_prep_tap), which covers the screen and takes every touch; the activity's own only where it is not shown
 diff --git a/dm/android/gfx_vk.c b/dm/android/gfx_vk.c
-index cf6dc44c6309..861901ffa3c2 100644
+index 33d3b8d..a5f972e 100644
 --- a/dm/android/gfx_vk.c
 +++ b/dm/android/gfx_vk.c
-@@ -37,9 +37,10 @@
- #include "spv_bilin.h"   // bilinear filtering made by a fragment shader, for formats the GPU can't filter linearly (gfx_vk_bilin.inc)
+@@ -38,9 +38,10 @@
+ #include "pool_ids.h"   // the texture IDs registered for each storage and description (gfx_vk_pool.inc pool_take_made)
  #include "spv_vsinit.h"   // vertex shader outputs start as (0,0,0,1), as on the hardware (gfx_vk_draw.inc spv_fit_vsinit)
  #include "spv_inarr.h"   // attribute arrays: every location they cover (gfx_vk_draw.inc spv_io), and split into an input per location (spv_fit_inarr)
 -#include "spv_dropin.h"   // a fragment shader's inputs no earlier stage writes read as (0,0,0,1), as on the hardware
@@ -142,7 +142,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  #include "spv_gmloop.h"   // raw global memory helpers search the pool table in one loop of its step (gfx_vk_draw.inc spv_fit_gmloop)
  #include "spv_sink.h"   // a task / mesh kernel's raw global memory loads moved down to their first use (gfx_vk_draw.inc spv_fit_sink)
  #include "spv_fsum.h"   // float atomic adds to one word summed across the subgroup first, one invocation adding (gfx_vk_draw.inc spv_fit_fsum)
-@@ -61,6 +62,8 @@
+@@ -66,6 +67,8 @@
  #include "spv_shlds.h"   // a compute module's shuffles through workgroup memory, on Turnip (each a loop) and Qualcomm's driver (wrong lanes) (gfx_vk_draw.inc spv_fit_shlds)
  #include "spv_tgspill.h"   // compute shared memory past the GPU's limit from a storage buffer (gfx_vk_draw.inc spv_fit_tgs)
  #include "spv_noptr.h"   // raw global memory through a descriptor array, for drivers that refuse OpConvertUToPtr (gfx_vk_gmem_noptr.inc)
@@ -151,7 +151,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  #include "spv_precise.h"   // Maxwell's FMUL and FADD unfused in the shaders that place vertices (gfx_vk_draw.inc spv_fit_precise)
  #include "spv_gather.h"   // gathers at the centre of the footprint Maxwell picks (gfx_vk_draw.inc spv_fit_gather)
  #include "spv_negoff.h"   // word addresses (x << k) >> k with 0x3fffffff added as -1, where Qualcomm's compiler drops the wrap (gfx_vk_draw.inc spv_fit_negoff)
-@@ -155,6 +158,10 @@ static int ph_want(void); static void ph_device_made(int reports);   // pipeline
+@@ -175,6 +178,10 @@ static int ph_want(void); static void ph_device_made(int reports);   // pipeline
  static int gm_want(const VkExtensionProperties *e, uint32_t n); static void *gm_feat_query(void *next); static int gm_feat_take(const char **dext, uint32_t *nde);   // raw global memory's
  static void *gm_feat_enable(void *next); static void gm_device_made(void);   // device part (gfx_vk_gmem.inc, DM_VK_RAW_GMEM)
  static int g_gm_np;   // raw global memory without physical pointers (gfx_vk_gmem_noptr.inc): the pools' descriptor array, and modules rewritten by spv_noptr
@@ -162,7 +162,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  static int gm_np_take(const VkPhysicalDeviceDescriptorIndexingFeaturesEXT *d, int listed, const char **dext, uint32_t *nde); static int gm_np_enable(VkPhysicalDeviceDescriptorIndexingFeaturesEXT *d);
  static size_t gm_np_code(const uint32_t *code, size_t nw, const char *what, int first, uint32_t **out);
  #include "gfx_vk_coopmat.inc"   // DM_VK_COOPMAT_TEST: a cooperative-matrix sum checked against the CPU and timed (the driver experiment)
-@@ -527,7 +534,7 @@ typedef struct { int st; size_t off, row_bytes, rows, src_pitch, dst_pitch; uint
+@@ -550,7 +557,7 @@ typedef struct { int st; size_t off, row_bytes, rows, src_pitch, dst_pitch; uint
  typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize n, used; } arena_blk;
  typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; uint64_t q0, q1, rseq; } post_op;   // kind 1 event, 2 counter, 3 samples passed (occlusion queries q0..q1), 4 a GPU timestamp; rseq: a report's serial (post)
  typedef struct { int kind; uint64_t h; } dead_t;
@@ -171,7 +171,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  static int gm_store_wait(void); static uint64_t g_gm_store_hits;   // gfx_vk_gmem.inc: a chunk's raw stores count as a GPU write anywhere until it completes (DM_VK_RAW_GMEM_STORE_WAIT)   // a raw store write log in arena block blk, and the pool table its bits index (gfx_vk_gmem.inc gm_bind)
  typedef struct { uint64_t src, dst, n; uint32_t value; int fill; } cop_t;   // a large buffer copy or fill, done by the completion thread in its place in the queue   // kind 1 image view, 2 framebuffer, 3 image, 4 device memory, 5 buffer
  // One chunk's descriptor sets of one set layout (a shader's dsl or dsl_tf; gfx_vk_draw.inc ds_get): s[0, used) handed out while the chunk records, s[used, n) free again
-@@ -535,7 +542,7 @@ typedef struct ds_list { VkDescriptorSet *s; int n, used, cap; } ds_list;
+@@ -558,7 +565,7 @@ typedef struct ds_list { VkDescriptorSet *s; int n, used, cap; } ds_list;
  enum { CR_MAX = 1280 };   // a chunk's breadcrumbs (crumb): its passes, draws and dispatches, the last 1280 kept: a chunk of DM_VK_MID_DRAWS=512 (Breath of the Wild) with a pass each, and its
                           // dispatches (160 kept only the last 160 of such a chunk, which could leave out the draw that hung). About 40 KB a chunk
  typedef struct chunk {
@@ -180,7 +180,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      int qd, td, pd, sd;   // queries of qp / tq / pq written since their last reset, [0, n): reset in the command buffer when the chunk next begins; sd: its two g_tsq slots (Query resets below)
      VkQueryPool qp; int nq; uint64_t qg[1024];   // occlusion queries begun in it: query i counts NVN samples-passed slot qg[i] (occl_* below)
      VkQueryPool pq; int npq;   // render pass timestamps of a profiled frame (prof_* in gfx_vk_draw.inc)
-@@ -605,6 +612,7 @@ static void crumb(char kind, const char *a, const char *b, uint32_t n, uint32_t
+@@ -629,6 +636,7 @@ static void crumb(char kind, const char *a, const char *b, uint32_t n, uint32_t
  static _Atomic uint64_t g_chunk_wait_ns;   // the replay's time in cur() waiting for a free chunk
  static _Atomic uint64_t g_gpu_wait_ns;   // time waiting for the GPU to complete work (seq_wait, view_'s wait for write-backs in flight, cur()'s for a free chunk): the frame table's @gpu_wait_ms
  static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
@@ -188,7 +188,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  static uint64_t g_seq, g_seq_done; static _Atomic uint64_t g_seq_done_a, g_seq_sub_a; static _Atomic int g_inflight_wb, g_inflight_cop, g_inflight_fwd, g_inflight_ipw; static int g_drawing;   // g_drawing: a draw is being made (its resources are in C)
  // Each completed chunk's dirty-tracker generation (nvn_dirty_now) when its completion was seen, by seq, a ring of the newest: a CPU write's generation then says whether it landed
  // before a chunk that read the buffer in place had run or after (gfx_vk_gmem_inplace.inc cpw_copy). Written before g_seq_done_a; seq 0 while a slot is being written
-@@ -639,6 +647,9 @@ static int occl_mode(void) {
+@@ -663,6 +671,9 @@ static int occl_mode(void) {
          if (v != 2) LOG("[vk] DM_VK_OCCLUSION=%s: %s", e, v ? "occlusion queries without the precise count" : "no occlusion queries: every draw stretch counts as one sample passed, every condition draws"); }
      return v;
  }
@@ -198,7 +198,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  static int chunk_make(chunk *c) {
      VkCommandPoolCreateInfo pc = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = g_vk.qf};   // one pool per chunk: reset by the completion thread
      if (vkCreateCommandPool(g_vk.dev, &pc, NULL, &c->pool) != VK_SUCCESS) return 0;
-@@ -648,9 +659,9 @@ static int chunk_make(chunk *c) {
+@@ -672,9 +683,9 @@ static int chunk_make(chunk *c) {
      if (vkCreateQueryPool(g_vk.dev, &qc, NULL, &c->qp) != VK_SUCCESS) c->qp = VK_NULL_HANDLE;
      VkQueryPoolCreateInfo tc = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 256};
      if (!g_vk.props.limits.timestampComputeAndGraphics || vkCreateQueryPool(g_vk.dev, &tc, NULL, &c->tq) != VK_SUCCESS) c->tq = VK_NULL_HANDLE;
@@ -211,7 +211,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      c->sd = !g_qreset;   // g_tsq: reset whole on the host in chunks_init
      return vkAllocateCommandBuffers(g_vk.dev, &ca, &c->cb) == VK_SUCCESS && vkCreateFence(g_vk.dev, &fc, NULL, &c->fence) == VK_SUCCESS;
  }
-@@ -724,6 +735,7 @@ static chunk *cur(void) {   // the chunk being recorded: a free one is taken (wa
+@@ -748,6 +759,7 @@ static chunk *cur(void) {   // the chunk being recorded: a free one is taken (wa
      if (t0) { waited = clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0; atomic_fetch_add(&g_chunk_wait_ns, waited); atomic_fetch_add(&g_gpu_wait_ns, waited); }
      C->busy = 1; C->seq = ++g_seq; C->nvn_fence = 0; C->ndraw = 0; C->ncr = 0; C->t_open = C->t_commit = 0; memset(C->t_sub, 0, sizeof C->t_sub); C->rq_back = 0; C->rq_slept = 0;
      pthread_mutex_unlock(&g_cmu);
@@ -219,7 +219,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      chunks_grow(waited);
      return C;
  }
-@@ -882,12 +894,19 @@ static void sp_done(chunk *c) {
+@@ -906,12 +918,19 @@ static void sp_done(chunk *c) {
  // the free list held all along leave it, and one of them is freed a completion. Freed in chunk_done, a trim's vkDestroyBuffer + vkFreeMemory of up to SP_NBLK blocks
  // (kgsl_sharedmem_free and an munmap of 4,096 pages each) ran before the chunk's fence and write-backs counted as done, so every sync on them waited for all of those frees
  // at once; here the game's fence wait, submit_wait / seq_wait and cur() are released first, and one block's free delays at most the next chunk's completion
@@ -241,7 +241,7 @@ index cf6dc44c6309..861901ffa3c2 100644
          g_sp_low = g_sp_nfree;
          pthread_mutex_unlock(&g_sp_mu); }
      if (!ngone) return;
-@@ -1405,9 +1424,53 @@ static void post_apply(const post_op *o);   // with the submission code below
+@@ -1440,9 +1459,53 @@ static void post_apply(const post_op *o);   // with the submission code below
  static void gm_ip_done(const chunk *c, int i);   // gfx_vk_gmem_inplace.inc
  static void gm_chunk_done(chunk *c);   // gfx_vk_gmem.inc
  typedef struct spare_mem spare_mem; static void spare_put(spare_mem *s);   // gfx_vk_spare.inc: dead kind 7
@@ -296,7 +296,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  static void chunk_done(chunk *c) {
      if (c->nubk) ub_inpl_verify(c);   // before any write of the chunk lands
      for (int i = 0; i < c->ncop; i++) {   // queued before any write-back of the chunk (a copy is queued only once the GPU's writes before it have landed)
-@@ -1447,15 +1510,9 @@ static void chunk_done(chunk *c) {
+@@ -1483,15 +1546,9 @@ static void chunk_done(chunk *c) {
      for (int i = 0; i < c->nstg; i++) stg_free(&c->stg[i]);
      if (c->ngml) gm_chunk_done(c);   // its raw stores' write logs, before its dead objects (a table they index may be one)
      sp_done(c);   // after the write-backs, which read its blocks
@@ -314,7 +314,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      c->nstg = c->npost = c->ndead = 0;
  }
  static _Atomic uint64_t g_fence, g_done;   // (g_presents: above cur)
-@@ -1620,6 +1677,7 @@ static void *chunk_thread(void *arg) {
+@@ -1656,6 +1713,7 @@ static void *chunk_thread(void *arg) {
          { unsigned di = (unsigned)(c->seq & (DGEN_N - 1)); atomic_store(&g_dgen_seq[di], 0); atomic_store(&g_dgen[di], nvn_dirty_now()); atomic_store(&g_dgen_seq[di], c->seq); }   // (cpw_copy)
          atomic_fetch_add_explicit(&g_q_done, 1, memory_order_relaxed);   // (dm_sprof_tag)
          g_seq_done = c->seq; atomic_store(&g_seq_done_a, c->seq);   // (g_seq_done_a, g_seq_sub_a: read without g_cmu in the fault handler, DM_VK_SB_INPLACE_CHECK sbw_hook)
@@ -322,7 +322,7 @@ index cf6dc44c6309..861901ffa3c2 100644
          if (c->gtag) { fgpu_done(c->gf, busy); c->gtag = 0; }
          if (c->hold > c->seq) c->held = 1; else { c->busy = 0; c->hold = 0; }
          for (int i = 0; i < g_nchunk; i++) if (g_ch[i].held && g_ch[i].hold <= g_seq_done) { g_ch[i].held = 0; g_ch[i].hold = 0; g_ch[i].busy = 0; }
-@@ -1648,7 +1706,7 @@ static void gm_place(const void *mem, uint64_t size, int live), gm_unplace(const
+@@ -1684,7 +1742,7 @@ static void gm_place(const void *mem, uint64_t size, int live), gm_unplace(const
  static __thread const void *t_pf_mem; static __thread int t_pf_flags;
  void mtl_pool_flags(const void *mem, uint64_t size, int flags) { (void)size; t_pf_mem = mem; t_pf_flags = flags; }
  static int gm_code_skip(int flags);   // gfx_vk_gmem.inc
@@ -331,7 +331,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  void mtl_pool_add(const void *mem, uint64_t size) {
      int flags = t_pf_mem == mem ? t_pf_flags : 0;
      if (!gm_code_skip(flags)) gm_place(mem, size, 0);   // a pool made again where one had a buffer address: placed now, before the replay knows the range (gfx_vk_gmem.inc)
-@@ -2138,6 +2196,7 @@ static int up_faults_on(void) { static int v = -1; if (v < 0) { const char *e =
+@@ -2175,6 +2233,7 @@ static int up_faults_on(void) { static int v = -1; if (v < 0) { const char *e =
  static int vt_upload(vtex *v, const tex_t *t, int track) {
      struct rusage ru0, ru1; int fl = up_faults_on(); if (fl) getrusage(RUSAGE_THREAD, &ru0);
      uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC); int r = vt_upload_(v, t, track); uint64_t dt = clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0; atomic_fetch_add(&g_up_ns, dt);
@@ -339,7 +339,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      if (fl && !getrusage(RUSAGE_THREAD, &ru1) && dt >= 20000000) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 300)
          LOG("[vk] upload %ux%u format %#x, %.1f MiB: %.1f ms, %ld major faults", t->d.width, t->d.height, t->d.format, t->L.size / 1048576.0, dt / 1e6, ru1.ru_majflt - ru0.ru_majflt); }
      return r;
-@@ -2184,6 +2243,11 @@ static void up_view_(const vtex *v, const tex_t *t) {
+@@ -2221,6 +2280,11 @@ static void up_view_(const vtex *v, const tex_t *t) {
      if (seq) { g_vsite[2][1]++; seq_wait(seq); return; }
      g_up_free++;
  }
@@ -351,7 +351,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  static int vt_upload_(vtex *v, const tex_t *t, int track) {
      up_view(v, t);
      // a sparse pool's texture: its bytes through the page table, after the stamp, the generation and the protection of the pages behind it are taken (a write or a mapping
-@@ -2201,7 +2265,8 @@ static int vt_upload_(vtex *v, const tex_t *t, int track) {
+@@ -2238,7 +2302,8 @@ static int vt_upload_(vtex *v, const tex_t *t, int track) {
          size_t pitch = v->conv ? (size_t)w * v->px : (size_t)((w + bw - 1) / bw) * bpb, rows = v->conv ? h : (h + bh - 1) / bh;
          total += pitch * rows * z * v->layers;
      }
@@ -361,7 +361,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      VkCommandBuffer c = cb(); if (!c) { free(sp); return 0; }   // may end an open pass: lin_writeback takes staging too (s stays valid: stg_take)
      uint8_t *tmp = NULL; size_t off = 0;
      for (unsigned l = 0; l < v->levels; l++) {
-@@ -2209,6 +2274,10 @@ static int vt_upload_(vtex *v, const tex_t *t, int track) {
+@@ -2246,6 +2311,10 @@ static int vt_upload_(vtex *v, const tex_t *t, int track) {
          size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
          for (unsigned y = 0; y < v->layers; y++) {
              size_t out = v->conv ? (size_t)w * v->px * h * z : pitch * rows * z;
@@ -372,7 +372,7 @@ index cf6dc44c6309..861901ffa3c2 100644
              if (v->conv) {
                  tmp = realloc(tmp, pitch * rows * z);
                  if (nvn_deswizzle(&t->d, l, y, src, tmp, pitch)) { RED_ONCE(21, "deswizzle failed format %#x target %d", t->d.format, t->d.target); free(tmp); free(sp); return 0; }
-@@ -3710,11 +3779,11 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long mb) { LOG("[vk] f
+@@ -3753,11 +3822,11 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long mb) { LOG("[vk] f
                            (unsigned long long)atomic_load(&g_gpu_chunks), (double)(w - w0) / 1e6 / (double)(frame - f0), g_nchunk, (double)(g_rt_kept - k0) / (double)(frame - f0),
                            (double)atomic_exchange(&g_bk_fg_ns, 0) / 1e6 / (double)(frame - f0), (unsigned long long)atomic_exchange(&g_bk_fg_n, 0), (double)atomic_exchange(&g_bk_fg_max, 0) / 1e6);
        f0 = frame; g0 = g; w0 = w; k0 = g_rt_kept; }
@@ -386,7 +386,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      fl_stats();
      LOG("[vk] indirect dispatches: arguments read on the GPU %llu (vkCmdDispatchIndirect on the pending write, %llu of them in place in a placed pool; DM_VK_IND_FWD), on the CPU %llu, of them %llu after a wait for the GPU; looked up again after a sync submitted their chunk %llu (%llu of them a copy in its arena): on the GPU %llu, in place %llu, on the CPU %llu (cumulative)", (unsigned long long)g_ind_gpu, (unsigned long long)g_ind_inpl, (unsigned long long)g_ind_cpu, (unsigned long long)g_ind_cpu_wait,
          (unsigned long long)g_ind_moved, (unsigned long long)g_ind_moved_ar, (unsigned long long)g_ind_again[1], (unsigned long long)g_ind_again[2], (unsigned long long)g_ind_again[0]);
-@@ -3777,17 +3846,20 @@ void mtl_prepare(void) { hint_note(); }
+@@ -3820,17 +3889,20 @@ void mtl_prepare(void) { hint_note(); }
  // wait, so with one shared state a queue's continuation after a wait drew with the bindings another queue's continuation had left: Ocarina of Time submits on several queues
  // every frame (about 25 waits and 19 signals a frame; its lighting producer and consumer on queues 1 and 5). Each queue keeps its own copies of the programs and targets
  // bound_preserve takes from a job's snapshots, and pins its targets. A switch is made under g_bk; the pass is closed (each continuation's commit ends it, chunk_submit).
@@ -411,7 +411,7 @@ index cf6dc44c6309..861901ffa3c2 100644
      if (!serial || g_qs->serial == serial) return;
      qstate *q = NULL, *fr = NULL;
      for (int i = 0; i < QS_N && !q; i++) { if (g_qs_all[i].serial == serial) q = &g_qs_all[i]; else if (!fr && !g_qs_all[i].serial && &g_qs_all[i] != g_qs) fr = &g_qs_all[i]; }
-@@ -3799,15 +3871,17 @@ void mtl_queue_activate(uint64_t serial) {   // the queue scheduler's thread, be
+@@ -3842,15 +3914,17 @@ void mtl_queue_activate(uint64_t serial) {   // the queue scheduler's thread, be
      if (o->serial) { o->d = D; o->d_init = g_d_init; o->r = R; o->s = S; o->rc_skip = g_rc_skip; }
      else qstate_unpin(o);   // a finalized queue's state: dropped
      if (!q) { q = fr; memset(q, 0, sizeof *q); q->serial = serial; g_qs_new++;   // NVN's defaults (D at its first use), no targets
@@ -433,7 +433,7 @@ index cf6dc44c6309..861901ffa3c2 100644
          live, (unsigned long long)g_qs_new + 1, (unsigned long long)g_qs_gone, (unsigned long long)g_qs_switch, (unsigned long long)g_qs_full, QS_N);
  }
  void mtl_queue_forget(uint64_t serial) {   // the queue is finalized (g_sub_mu held)
-@@ -3842,7 +3916,6 @@ void mtl_prog_snapshot(prog_t *copy, const prog_t *source) { *copy = *source; }
+@@ -3885,7 +3959,6 @@ void mtl_prog_snapshot(prog_t *copy, const prog_t *source) { *copy = *source; }
  void mtl_prog_unpin(prog_t *p) { (void)p; }
  // The bound programs are snapshots (a job's or bound_preserve's copies), never the game's object, so a finalized program cannot be left bound here
  void mtl_prog_forget(const prog_t *p) { (void)p; }
@@ -442,7 +442,7 @@ index cf6dc44c6309..861901ffa3c2 100644
  // Texture pins: a queued job, a queued present or the bound render targets name a texture by serial, and the game may finalize it before the queue gets there. Its image stays
  // in g_tex until the last pin goes, as nvn_mtl.m keeps the Metal texture. g_pin_mu is a leaf, so the game's threads pin without waiting for a replay holding g_bk
 diff --git a/dm/android/gfx_vk.h b/dm/android/gfx_vk.h
-index 4e9e3ff0f68a..67a28fe51252 100644
+index 4e9e3ff..67a28fe 100644
 --- a/dm/android/gfx_vk.h
 +++ b/dm/android/gfx_vk.h
 @@ -78,6 +78,7 @@ int vkb_fallback(const char *why);   // a DM_VK_DRIVER driver's device and insta
@@ -455,7 +455,7 @@ index 4e9e3ff0f68a..67a28fe51252 100644
  void vkb_frame_unlock(void);
  uint32_t vkb_mem_type(uint32_t bits, VkMemoryPropertyFlags want);   // a memory type index of bits with the wanted properties (UINT32_MAX = none)
 diff --git a/dm/android/gfx_vk_draw.inc b/dm/android/gfx_vk_draw.inc
-index 4edb9fb457e8..de4a9d6d530d 100644
+index 69f0c61..625391a 100644
 --- a/dm/android/gfx_vk_draw.inc
 +++ b/dm/android/gfx_vk_draw.inc
 @@ -59,16 +59,17 @@ static int js_int(const jv *o, const char *k, int def) { const jv *v = js_get(o,
@@ -744,7 +744,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      uint32_t tgs;   // bytes of shared memory a workgroup takes from the spill buffer at SPV_TGS_BINDING (its module declares more than the GPU takes: spv_fit_tgs); 0: none
      struct { uint32_t miss, prim; struct lmod *m; } pvar[2]; int npvar;   // fragment shaders: variants reading a mesh shader's per-primitive outputs (gfx_vk_mesh.inc ps_variant_prim)
      int b0;   // a module of its set (.spv, .z.spv, .tf.spv; ps_variant only makes inputs private) reads binding 0, the support buffer (spv_b0_used): stage_set writes it only then
-@@ -373,6 +529,20 @@ static void spk_init(void) {
+@@ -374,6 +530,20 @@ static void spk_init(void) {
      else if (r < 0) LOG("[RED] [vk] %s is %s: the shaders are read from the folder %s instead (install the game again)", p, why, g_spv_dir);
  }
  static char *spv_file(const char *path, size_t *n);
@@ -765,7 +765,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  // A module's form for Qualcomm's own driver: <key>.qcom.spv beside <key>.spv (in the overlay or the pack) is read in its place there. spv_hmma.py writes the upscaler
  // networks' so: their rows of A gathered by quad broadcasts, which Qualcomm's driver runs faster than the rows through workgroup memory (Ocarina of Time's
  // fa3033d05c0a41d6 5.05 ms a dispatch instead of 5.76 on the Odin 3) and Turnip slower (24.4 instead of 13.7). DM_VK_SPV_QCOM=0 (env.txt): the common forms there too
-@@ -402,6 +572,7 @@ static char *spv_file(const char *path, size_t *n) {
+@@ -403,6 +573,7 @@ static char *spv_file(const char *path, size_t *n) {
      if (g_spk.fd >= 0 && g_spk_dirn && !strncmp(path, g_spv_dir, g_spk_dirn) && path[g_spk_dirn] == '/') {
          const spk_ent *e = spk_find(&g_spk, path + g_spk_dirn + 1); if (!e) return NULL;
          char *b = spk_read(&g_spk, e, n);
@@ -773,7 +773,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
          if (!b) RED_ONCE(204, "%s: the pack's entry for it can't be read (%u bytes at %llu, %u stored)", path, e->len, (unsigned long long)e->off, e->stored);
          return b;
      }
-@@ -801,7 +972,7 @@ static size_t spv_fit_gmpage(const uint32_t *code, size_t nw, const char *what,
+@@ -802,7 +973,7 @@ static size_t spv_fit_gmpage(const uint32_t *code, size_t nw, const char *what,
      if (!atomic_exchange(&logged, 1)) LOG("[vk] raw global memory helpers look an address their cached entry and its chunk's hint miss up in the table's page map before they search (DM_SPV_GMPAGE=0: as translated). First: %s", what);
      *out = o; return k;
  }
@@ -782,7 +782,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  // t_lm_steps: the last module lm_code made still searches the pool table in 13 steps written out (spv_fit_gmloop: off, a twin, or a search it could not rewrite): its
  // task / mesh kernel is kept out of mesh groups (gfx_vk_meshemu.inc mg_steps)
  static __thread int t_lm_steps;
-@@ -818,6 +989,38 @@ static size_t spv_fit_gmcache(const uint32_t *code, size_t nw, const char *what,
+@@ -819,6 +990,38 @@ static size_t spv_fit_gmcache(const uint32_t *code, size_t nw, const char *what,
      if (!atomic_exchange(&logged, 1)) LOG("[vk] raw global memory helpers keep their last entry's range and delta in private words, so a hit reads no table word (DM_SPV_GMCACHE=0: as translated). First: %s", what);
      t_lm_gmc = 1; *out = o; return k;
  }
@@ -821,7 +821,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  // The module with each raw global memory helper's pool table search as one loop of its step, not 13 steps written out (spv_gmloop.h), in *out (to free); 0 when the
  // module has no such search. The driver inlines a helper at every access, so the written-out steps were most of the code of a module with many accesses: on the Odin 3
  // (Adreno 830) Ocarina of Time's 45 mesh, task and scene kernels with them were 4.97 M words of SPIR-V, 4.76 M after, the grass kernel 3fa631a86435d3e8 37,596
-@@ -995,10 +1198,11 @@ static size_t spv_fit_shx(const uint32_t *code, size_t nw, const char *what, uin
+@@ -996,10 +1199,11 @@ static size_t spv_fit_shx(const uint32_t *code, size_t nw, const char *what, uin
  // A compute module's 32-bit shuffles through workgroup memory (spv_shlds.h), in *out (to free); 0 when it needs nothing. Run after the subgroup rewrites above,
  // which leave the translator's shuffles as OpGroupNonUniformShuffle to a lane of the right warp. Turnip has no shuffle instruction that reads an arbitrary lane:
  // ir3 makes each a loop of rotates, one pass per distinct (index - lane), and Ocarina of Time's compute dispatches took 53 ms a frame there against 15 on
@@ -837,16 +837,16 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  static int shlds_on(void) {   // → 0, or SPV_SHLDS_CONTROL + 1, or SPV_SHLDS_MEMORY + 1
      static int v = -1;
      if (v < 0) {
-@@ -1193,7 +1397,7 @@ static void ds_count(const VkDescriptorSetLayoutBinding *b, uint32_t nb, uint16_
-         out[i] = (uint16_t)(n > 0xffff ? 0xffff : n); }
+@@ -1248,7 +1452,7 @@ static void ds_count(const VkDescriptorSetLayoutBinding *b, uint32_t nb, uint16_
  }
  static int upsq_match(const vshader *s); static int upsq_run(const vshader *s); static void upsq_post(const vshader *s);   // gfx_vk_upsq.inc
+ static void up_sharp_find(vshader *s); static const void *up_sharp_bank(const vshader *s, const void *src, uint8_t *bank);   // the network's sharpening (there)
 -static int npu_run(const vshader *s, VkDescriptorSet set, const uint32_t *dyn, const uint32_t g[3], VkPipeline whole, VkPipelineLayout wpl);   // gfx_vk_npu.inc
 +static int npu_run(const vshader *s, VkDescriptorSet set, const uint32_t *dyn, const uint32_t g[3], VkPipeline whole, VkPipelineLayout wpl, const prog_t *pr, int pst);   // gfx_vk_npu.inc
  static int ndve_role(const char *key); static int ndve_run(const vshader *s); static int ndve_mode(void);   // gfx_vk_upsq.inc: the movie network's picture through
  static vtex *g_upsq_src, *g_upsq_dst; static VkImageView g_upsq_src_iv;   // a listed upscaler's input and output, as stage_set binds them for the dispatch at hand (gfx_vk_upsq.inc)
  // A shader's set with far-apart binding numbers (spv_bind.h): the map from its res.json, made before its modules, which take it (lm_code); sh_bind_apply gives its
-@@ -1257,7 +1461,7 @@ static vshader *sh_get(const char *key) {
+@@ -1312,7 +1516,7 @@ static vshader *sh_get(const char *key) {
  }
  static vshader *sh_make(vshader *s) {   // sh_get: s new in the map, under g_shmk
      { static _Atomic int g_pw_state_seen; extern int vk_prewarm_state(void);   // a shader play meets after the start-up list is done: what no list named (the first 64 said)
@@ -855,7 +855,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
            if (n < 64) LOG("[vk] shader %s made in play (no start-up list named it; %d so far)", s->key, n + 1); } }
      if (!g_spv_dir[0]) { const char *d = getenv("DM_SPV_DIR"); snprintf(g_spv_dir, sizeof g_spv_dir, "%s", d ? d : ""); }
      char p[700]; snprintf(p, sizeof p, "%s/%s.res.json", g_spv_dir, s->key);
-@@ -1354,6 +1558,46 @@ static vshader *sh_make(vshader *s) {   // sh_get: s new in the map, under g_shm
+@@ -1409,6 +1613,46 @@ static vshader *sh_make(vshader *s) {   // sh_get: s new in the map, under g_shm
      return s;
  }
  static void key_hex(const uint8_t k[8], char out[17]) { static const char *hx = "0123456789abcdef"; for (int i = 0; i < 8; i++) { out[2 * i] = hx[k[i] >> 4]; out[2 * i + 1] = hx[k[i] & 15]; } out[16] = 0; }
@@ -902,7 +902,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  
  // ---------------- The arena: host-visible memory for one submission's vertex, index, uniform and storage data ----------------
  // The arena's memory type: host-visible and coherent, and cached where the driver has such a type, as staging is (stg_new). The completion thread reads the arena back: a
-@@ -1416,7 +1660,8 @@ static uint8_t *ar_alloc(VkDeviceSize n, VkBuffer *b, VkDeviceSize *off) {
+@@ -1471,7 +1715,8 @@ static uint8_t *ar_alloc(VkDeviceSize n, VkBuffer *b, VkDeviceSize *off) {
  // copies a frame found no room (40 to 110 MB), with no copy older than 120 presents to let go; most were index ranges of a few hundred bytes, whose classes had no free region
  // left. A range given back waits in g_gc_pend until the chunks that read it have completed (g_seq_done)
  #include "img_heap.h"
@@ -912,7 +912,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; ih_list l; } gc_blk;
  typedef struct gc_pend { int blk; VkDeviceSize off, n; uint64_t seq; struct gc_pend *next; } gc_pend;   // a range given back: free when g_seq_done reaches seq
  typedef struct { uintptr_t src; uint64_t n; uint64_t kind; } gc_key;   // kind 0: vertex bytes as they are; 1 + 2 × index size (+ 32: restart index made 0xffffffff): indices as 32 bits
-@@ -2324,6 +2569,13 @@ static void occl_begin(void) {   // a draw while samples passed are counted: ins
+@@ -2382,6 +2627,13 @@ static void occl_begin(void) {   // a draw while samples passed are counted: ins
  // ---- GPU time per render pass: a file named prof_now beside $DM_DUMP_DIR profiles the frame two presents later (the log lists its passes, costliest first) ----
  typedef struct { chunk *c; int s0, s1, draws, ncolor, depth, cont; uint32_t w, h; VkFormat f0; uint64_t t0, t1, seq, verts, big, cseq; const char *bigvs, *bigfs; VkFramebuffer fb; } prof_rec;   // verts: vertices drawn (indices × instances); big: the largest draw's, and its shaders (a dispatch: groups in w, h, draws; its compute shader in bigfs); cont: a piece of the pass before it (the same framebuffer, begun again after a chunk was sent in its middle)
  static prof_rec g_prof[1024]; static int g_nprof, g_prof_cur = -1; static long g_prof_at = -1; static uint64_t g_prof_seq;
@@ -926,7 +926,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  // A profile the slow-places journal asks for (gfx_vk_slow.inc sw_profile, the game's thread): g_prof_req 1 while it writes the place, 2 once the replay may take it.
  // Taken, it is auto: written without waiting for the GPU (g_prof_wait, the present it was taken at: prof_write once its records' chunks have completed, prof_all_read),
  // with fewer log lines and its summary in the journal
-@@ -2340,17 +2592,17 @@ static int prof_all_read(void) {   // every closed record of the profiled frame
+@@ -2398,17 +2650,17 @@ static int prof_all_read(void) {   // every closed record of the profiled frame
  static int prof_on(void) { return g_prof_at > 0 && (long)atomic_load(&g_presents) + 1 == g_prof_at; }
  static void prof_poll(uint64_t presents) {
      if (g_prof_at > 0 || g_prof_wait) return;   // one profile at a time
@@ -948,7 +948,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      prof_rec *r = &g_prof[g_nprof]; memset(r, 0, sizeof *r); r->c = C; r->cseq = C->seq; r->s0 = C->npq++; r->s1 = -1; r->w = P.w; r->h = P.h; r->ncolor = (int)P.key.ncolor; r->depth = P.key.depth != 0;
      for (uint32_t i = 0; i < P.key.ncolor; i++) if (P.key.color[i]) { r->f0 = P.key.color[i]; break; }
      r->seq = g_prof_seq++; r->fb = P.fb;
-@@ -2360,15 +2612,17 @@ static void prof_pass_begin(void) {
+@@ -2418,15 +2670,17 @@ static void prof_pass_begin(void) {
  static void prof_pass_end(void) {
      if (g_prof_cur < 0) return;
      prof_rec *r = &g_prof[g_prof_cur]; g_prof_cur = -1;
@@ -970,7 +970,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  }
  static int prof_cmp(const void *a, const void *b) { const prof_rec *x = a, *y = b; uint64_t dx = x->t1 - x->t0, dy = y->t1 - y->t0; return dx < dy ? 1 : dx > dy ? -1 : 0; }
  static void prof_write(void) {
-@@ -2438,6 +2692,18 @@ static void prof_write(void) {
+@@ -2496,6 +2750,18 @@ static void prof_write(void) {
        if (n_tl) LOG("[prof] timeline: %d chunks, %d of them on the GPU more than 0.2 ms before their submission%s", n_tl, early, early ? ": the system counter is not the GPU's clock here, the CPU times are off" : "");
        #undef TLF
      }
@@ -989,7 +989,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      qsort(g_prof, (size_t)g_nprof, sizeof *g_prof, prof_cmp);
      static int top = -1; if (top < 0) { const char *e = getenv("DM_VK_PROF_TOP"); top = e ? atoi(e) : 1024; }   // every record, costliest first; DM_VK_PROF_TOP=<n>: the first n
      for (int i = 0, nd = 0; i < g_nprof && g_prof_auto && nd < 5 && jw < (int)sizeof jb - 160; i++) { prof_rec *r = &g_prof[i]; if (r->t1 <= r->t0 || r->ncolor >= 0) continue;
-@@ -2993,15 +3259,19 @@ static nvn_hmap g_pk_skip, g_pk_sus;   // the skip list and the suspects (pk_gua
+@@ -3086,15 +3352,19 @@ static nvn_hmap g_pk_skip, g_pk_sus;   // the skip list and the suspects (pk_gua
  static char g_pk_skip_path[700], g_pk_sus_path[700];
  static pthread_once_t g_pkg_once = PTHREAD_ONCE_INIT;
  // The play guard (pk_guard.h pgd_*): the marker <cache>.pcrash1, which only the crash hook writes (pb_mark), and the skip list <cache>.pskip1, read once here and read-only after.
@@ -1011,7 +1011,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      if (pgd_take(mk, &r) && r.drv == drv && r.host == g_pgd_host) {
          pkg_skip_add(sk, (const uint8_t *)&r, sizeof r);
          LOG("[RED] [vk] the %s pipeline of shaders %s %s %s %s%s crashed the last start while it was built (in the driver's shader compiler, or making its modules), so it is not "
-@@ -3017,7 +3287,7 @@ static void pgd_init(const char *c) {
+@@ -3110,7 +3380,7 @@ static void pgd_init(const char *c) {
  // A pipeline of these shaders crashed an earlier start's build (pgd_init): not built, with a red line (at most 16 a session)
  static int pgd_skipped(char kind, const char *const sh[4]) {
      if (!g_pgd_skip.n) return 0;
@@ -1020,7 +1020,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      if (!nvn_hm_get(&g_pgd_skip, &r)) return 0;
      static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16)
          LOG("[RED] [vk] the %s pipeline of shaders %s %s %s %s is not built: a build of it crashed an earlier start, so its %s are skipped (DM_VK_PLAY_GUARD=0 builds it)", pgd_kind(kind),
-@@ -3159,22 +3429,26 @@ static int cs_seed_done_g(int write) { return seed_marker("gseed1", g_seed_id[0]
+@@ -3252,23 +3522,27 @@ static int cs_seed_done_g(int write) { return seed_marker("gseed1", g_seed_id[0]
  static nvn_hmap g_lfail = {.klen = sizeof(pgd_rec)}; static char g_lfail_path[700];
  static pthread_mutex_t g_lfail_mu = PTHREAD_MUTEX_INITIALIZER;   // g_lfail's: lm_new_x asks with or without the replay's lock (taken after g_bk, never before it)
  static _Atomic int g_lfail_m;   // records of modules made without spv_gmcache (kind 'm', gfx_vk_lmod.inc lm_retry): none, no lookup
@@ -1045,14 +1045,15 @@ index 4edb9fb457e8..de4a9d6d530d 100644
 +    pgd_rec r; pgd_make(&r, kind, pgd_drv(), lfail_host(), sh, 0);
      pthread_mutex_lock(&g_lfail_mu); int has = g_lfail.n && nvn_hm_get(&g_lfail, &r) != NULL; pthread_mutex_unlock(&g_lfail_mu); return has;
  }
+ static int maps_full(void);   // gfx_vk_maps.inc
  static void lfail_add(char kind, const char *const sh[4]) {   // any thread, with or without g_bk
      if (!g_lfail_path[0]) return;
 -    pgd_rec r; pgd_make(&r, kind, g_vk.props.driverVersion, g_pgd_host, sh, 0);
 +    pgd_rec r; pgd_make(&r, kind, pgd_drv(), lfail_host(), sh, 0);
      pthread_mutex_lock(&g_lfail_mu);
-     if (!nvn_hm_get(&g_lfail, &r)) { nvn_hm_put(&g_lfail, &r, (void *)1); pkg_skip_add(g_lfail_path, (const uint8_t *)&r, sizeof r); if (kind == 'm') atomic_fetch_add(&g_lfail_m, 1); }
+     if (!nvn_hm_get(&g_lfail, &r) && !maps_full()) { nvn_hm_put(&g_lfail, &r, (void *)1); pkg_skip_add(g_lfail_path, (const uint8_t *)&r, sizeof r); if (kind == 'm') atomic_fetch_add(&g_lfail_m, 1); }
      pthread_mutex_unlock(&g_lfail_mu);
-@@ -3286,9 +3560,11 @@ static void *pw_worker(void *arg) {
+@@ -3380,9 +3654,11 @@ static void *pw_worker(void *arg) {
      }
      if (atomic_fetch_sub(&g_pw.left, 1) != 1) return NULL;   // the last worker out reports
      atomic_store(&g_pw_state, 2);
@@ -1065,7 +1066,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      LOG("[vk] pipelines made again from the list: %d made, %d there already, %d failed, %d left out (a shader in the wrong slot) and %d (task / mesh pipelines, for a driver with "
          "mesh shaders: %d of their shaders' compute forms built here), of the first %zu of %d records, %d of them the seed's (%d repeats and %d skipped dropped: an earlier start ended in their compile); compute: %d made, "
          "%d there already or left out, %d failed, of %zu; %d entries left out as failed at an earlier start (lfail1); in %.1f s",
-@@ -3301,7 +3577,7 @@ static void *pw_worker(void *arg) {
+@@ -3395,7 +3671,7 @@ static void *pw_worker(void *arg) {
      free(g_pw.all); g_pw.all = NULL; free(g_pw.ck); g_pw.ck = NULL;
      // the cache was written only when the app paused: a session that ended otherwise (killed for an update or by the system) lost what the list compiled, and the next start
      // compiled it all again (Super Mario Bros. Wonder on the Adreno 619: about 23 ms a pipeline from the stale cache, 7 from a saved one)
@@ -1074,7 +1075,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      pcx_list_done(); pcx_start();   // then the lean copies, if any shard is rebuilt beside (gfx_vk_pcx.inc)
      atomic_store(&g_pw_over, 1);
      return NULL;
-@@ -3492,7 +3768,7 @@ static void pb_mark(void) {
+@@ -3586,7 +3862,7 @@ static void pb_mark(void) {
      int me = gettid();
      { int w = pw_worker_of(me); if (w >= 0) { pkg_crashed(g_pkg_fds[w], PK_REC); return; } }
      for (int i = 0; i < PB_MAX && g_pgd_fd >= 0; i++) if (atomic_load(&g_pb[i].tid) == me) {
@@ -1083,15 +1084,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  }
  static void pb_dump(void) {   // crash.c, on the crashing thread, after its backtrace
      int me = gettid();
-@@ -3502,6 +3778,7 @@ static void pb_dump(void) {   // crash.c, on the crashing thread, after its back
-         fprintf(stderr, "[dm] pipeline being built%s: thread %d \"%s\", %s, shaders %s %s %s %s%s, topology %u, %u colour targets%s\n", t == me ? " by the crashing thread" : "", t, tn,
-                 pgd_kind(g_pb[i].kind), g_pb[i].sh[0] ? g_pb[i].sh[0] : "-", g_pb[i].sh[1] ? g_pb[i].sh[1] : "-", g_pb[i].sh[2] ? g_pb[i].sh[2] : "-",
-                 g_pb[i].sh[3] ? g_pb[i].sh[3] : "-", g_pb[i].z ? " (vertex .z variant)" : "", g_pb[i].topo, g_pb[i].ncolor, g_pb[i].miss ? " (fragment variant without some inputs)" : ""); }
-+    int lim, maps = mr_maps(&lim); fprintf(stderr, "[dm] mappings: the process has %d of the kernel's %d (vm.max_map_count)\n", maps, lim);   // (gfx_vk_memreport.inc)
- }
- // An attribute the vertex shader reads whose NVN format is none (left unset, or disabled for the draw) had no attribute in the vertex input. Vulkan leaves a location
- // the shader consumes without one undefined. It now reads a binding of its own (16 + attribute, stride 0) on a zero buffer (bind_vbufs), as the Mac's ZERO_ATTR reads
-@@ -3596,7 +3873,7 @@ static VkResult pipe_make_(const pipe_key *k, pipe_t *pp, int lonly, uint32_t *o
+@@ -3690,7 +3966,7 @@ static VkResult pipe_make_(const pipe_key *k, pipe_t *pp, int lonly, uint32_t *o
          if (s->stage == SH_VS && k->tf != 3 && pos_rows_for(s->key)) st[ns].pSpecializationInfo = &g_pr_spec;   // run-time rows in the position (gfx_vk_posrows.inc)
          ns++;
          if (s->pool) { sets[POOL_SET] = g_pool_dsl; nset = POOL_SET + 1; }
@@ -1100,7 +1093,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      if (gmnp && !gm_np_layout(sets, &nset, g_empty_dsl)) return VK_ERROR_INITIALIZATION_FAILED;   // raw memory through the pools' descriptor array (gfx_vk_gmem_noptr.inc)
      if (k->tf == 1 && k->sh[0] && k->sh[0]->modtff) {   // the fragment-stage capture: its fragment shader takes the vertex shader's set (bindings 100 + buffer)
          lms[ns] = k->sh[0]->modtff; st[ns++] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main"}; }
-@@ -4226,6 +4503,7 @@ static int g_fwd_inpl;   // the last write-back fwd_hit found readable is an in-
+@@ -4320,6 +4596,7 @@ static int g_fwd_inpl;   // the last write-back fwd_hit found readable is an in-
  // before and after it, so it may write in place and its write-backs are read on the GPU by later shaders, as a dispatch's are. Set for the one draw (vk_draw__ clears it)
  static int g_vdisp;
  static int disp_like(const vshader *s) { return s->stage == SH_CS || g_vdisp; }
@@ -1108,7 +1101,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
  static rd_homes g_rd_homes; static uint64_t g_rd_learned;   // (rd_home.h, rd_bind_w)
  enum { RD_HOME_MAX = 4 << 20 };   // a home range of more bytes is not learned: the copy is made for every chunk that writes it
  // Reading a pending write on the GPU needs the chunk the draw is recorded in: the read binds the write-back's copy there and holds the chunk in flight that holds it until
-@@ -5018,9 +5296,17 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
+@@ -5112,9 +5389,17 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
          p_bind_buf tmp = {0}; const p_bind_buf *u = NULL;
          if (sb->cb_slot == 0 && nst == 5 && off >= 0x210 && off < 0x310 && !((off - 0x210) % 16)) u = &D.ubo[5][(off - 0x210) / 16];
          else if (sb->cb_slot == 0 && base && off >= base && off - base < 0x100 && !((off - base) % 16)) u = &D.ssbo[nst][(off - base) / 16];
@@ -1129,7 +1122,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
          size_t n = u && u->addr ? (size_t)u->size : 16;
          // a binding whose range is in no memory pool any more (the game finalized the pool and left the binding): the GPU would find no pages there, the replay's copy of it
          // faulted (Super Mario Bros. Wonder on Android: SIGSEGV in memcpy from stage_set); read as unbound, as copies and indirect arguments outside every pool are
-@@ -5031,18 +5317,22 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
+@@ -5125,18 +5410,22 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
          if (dump_on()) LOG("[dump]   %s storage b%d (c%d +%#x): %#llx, %zu bytes, %s", s->key, sb->binding, sb->cb_slot, off, u ? (unsigned long long)u->addr : 0ull, n, sb_w(s, sb) ? "written" : "read");
          if (dump_on() && u && u->addr && !sb_w(s, sb)) {   // DM_VK_DUMP_SB=<shader keys> (env.txt, any separator): the storage buffers that shader only reads, as guest memory holds them now, to $DM_DUMP_DIR/<key>_b<binding>.bin
              const char *k = getenv("DM_VK_DUMP_SB"), *dir = getenv("DM_DUMP_DIR");
@@ -1154,7 +1147,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
              if (sb_inpl_check()) ubk_note_(u->addr, n, 1, s->key);   // DM_VK_SB_INPLACE_CHECK (gfx_vk_gmem_inplace.inc)
              bi[nbi] = (VkDescriptorBufferInfo){b, ao, ipr}; wr[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, (uint32_t)sb->binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[nbi++], NULL};
              continue; }
-@@ -5161,7 +5451,9 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
+@@ -5255,7 +5544,9 @@ static int stage_set(vshader *s, int tf, VkDescriptorSet *pset, uint32_t *dyn, c
              if (v && s->upsq < 3 && !(v->usage & VK_IMAGE_USAGE_STORAGE_BIT) && !img_up(v, s->stage == SH_CS)) { g_bind_bad = 1; v = NULL; }   // made without storage use (vt_storage_up)
              if (v) { v->gpu_w = 1; v->last_w = atomic_load(&g_presents); ws_note(v, &ri->t); }   // an image slot: the shader may store to it (gfx_vk_evict.inc; ws_note)
              if (v && s->upsq && !g_upsq_dst) g_upsq_dst = v;   // a listed upscaler's output (gfx_vk_upsq.inc)
@@ -1165,7 +1158,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
              if (iv && v->fmt == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 && s->stage == SH_CS) { if (t->binding < 64) g_e5_need |= 1ull << t->binding; else g_bind_bad = 1; }   // its pipeline packs RGB9E5 there (cpipe_e5)
              if (!iv) iv = dummy_storage(vt, t->fmt);
              if (bcs) bc_addf(" | image b%d[%d] type %#x tid %d: %s s%llu %ux%ux%u, %u layers, vk format %d, usage %#x", t->binding, e, t->type, tid, v ? "" : ri ? "registered, no image (a stand-in)," : "unregistered (a stand-in),",
-@@ -5529,7 +5821,7 @@ static int tf_capture(vshader *vs, const prog_t *pr, int pst, const p_draw *dw,
+@@ -5623,7 +5914,7 @@ static int tf_capture(vshader *vs, const prog_t *pr, int pst, const p_draw *dw,
      if (pp->lbpc) { int32_t b0 = 0; vkCmdPushConstants(c, pp->pl, pp->lbpc, SPV_LBASE_PC, 4, &b0); }   // the layer base: none (spv_fit_lbase)
      vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pl, 0, 1, &set, vs->ndyn, dyn);
      if (vs->pool && !pool_bind(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pl)) { vkCmdEndRenderPass(c); cb_barrier(); bf_reset(); g_drawing = 0; return 0; }
@@ -1174,7 +1167,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      VkViewport v = {0, 0, (float)side, (float)side, 0, 1}; vkCmdSetViewport(c, 0, 1, &v); vkCmdSetScissor(c, 0, 1, &area);
      int ok = bind_vbufs(c, vs, dw->first, (int64_t)dw->first + dw->count, (uint32_t)dw->base_instance, 1);
      if (ok) vkCmdDraw(c, (uint32_t)dw->count, 1, 0, (uint32_t)dw->base_instance - inst_shift((uint32_t)dw->base_instance));   // gl_VertexIndex counts from 0: the vertex buffers start at the first vertex
-@@ -5688,7 +5980,7 @@ static void draw_view(vshader *const sh[4], const p_draw_idx *di, int vtx) {   /
+@@ -5782,7 +6073,7 @@ static void draw_view(vshader *const sh[4], const p_draw_idx *di, int vtx) {   /
      g_view_site = cs ? "a dispatch's buffers" : "a draw's buffers (vertex, index, uniform, storage)"; g_view_key = sh[0] ? sh[0]->key : "-";
      if (!cs && sh[1]) g_view_key = sh[1]->key;   // a draw: its fragment shader names it best
      g_view_kd = kd;
@@ -1183,7 +1176,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      if ((int)(g_view_cur + g_view_fly) != before) { g_fwd_nwb = 0; return; }   // synced: everything landed (nothing to read on the GPU)
      n = 0; over = 0;   // storage buffers named by the game's own uniform buffers: their addresses are read from them (landed, as checked above)
      K = 's'; for (int k = 0; k < 4; k++) { const vshader *s = sh[k]; if (!s) continue; int nst = nvn_stage_of(s->stage); KS = (signed char)k;
-@@ -6009,7 +6301,7 @@ static int vk_draw_(const p_draw *dw, const p_draw_idx *di) {
+@@ -6103,7 +6394,7 @@ static int vk_draw_(const p_draw *dw, const p_draw_idx *di) {
      if (pp->lbpc) { int32_t b0 = 0; vkCmdPushConstants(c, pp->pl, pp->lbpc, SPV_LBASE_PC, 4, &b0); }   // the layer base: none (spv_fit_lbase)
      for (int i = 0; i < 4; i++) if (k.sh[i]) vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pl, (uint32_t)(k.sh[i]->set & 3), 1, &sets[i], k.sh[i]->ndyn, dyn[i]);
      if (pool && !pool_bind(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pl)) { g_drop[3]++; return 0; }
@@ -1192,7 +1185,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      VkViewport v; VkRect2D sc; draw_dyn_state(c, &v, &sc, rd);
      // indices: copied, quads made triangles; vertex range for the vertex data copy
      int64_t vlo = 0, vhi = 0; uint32_t count = dw ? (uint32_t)dw->count : (uint32_t)di->count, inst = (uint32_t)(dw ? dw->instances : di->instances); if (!inst) inst = 1;
-@@ -6099,7 +6391,10 @@ static int vk_draw_(const p_draw *dw, const p_draw_idx *di) {
+@@ -6193,7 +6484,10 @@ static int vk_draw_(const p_draw *dw, const p_draw_idx *di) {
      dsf_end();
      rdump_note_draw(k.sh[0]->key, k.sh[1] ? k.sh[1]->key : NULL);   // DM_VK_RDUMP: the pass's first draw and its draw count
      if (g_prof_cur >= 0) { prof_rec *pr = &g_prof[g_prof_cur]; uint64_t nv = (uint64_t)(ib ? icount : count) * inst; pr->draws++; pr->verts += nv;
@@ -1204,7 +1197,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      if (dump_on()) {
          char tg[160] = ""; for (int i = 0; i < 8; i++) if (P.cv[i]) { size_t l = strlen(tg); snprintf(tg + l, sizeof tg - l, " a%d=s%llu(%ux%u vk%d)", i, (unsigned long long)P.cv[i]->serial, P.cv[i]->w, P.cv[i]->h, P.cv[i]->fmt); }
          // the depth-stencil attachment's format and the depth and stencil tests too: a draw that writes nothing may be failing one (k.ds: test, write, function)
-@@ -6185,7 +6480,7 @@ static cpipe_t *cpipe_make(vshader *s, cpipe_t *cp, lmod **mod) {
+@@ -6279,7 +6573,7 @@ static cpipe_t *cpipe_make(vshader *s, cpipe_t *cp, lmod **mod) {
      if (!g_empty_dsl) { VkDescriptorSetLayoutCreateInfo ec = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; vkCreateDescriptorSetLayout(g_vk.dev, &ec, NULL, &g_empty_dsl); }
      VkDescriptorSetLayout sl[SPV_NOPTR_SET + 1] = {s->dsl, g_empty_dsl, g_empty_dsl, g_empty_dsl, s->pool ? g_pool_dsl : g_empty_dsl, g_empty_dsl};   // the pool set after empty ones (gfx_vk_pool.inc)
      uint32_t nsl = s->pool ? POOL_SET + 1 : 1;
@@ -1213,7 +1206,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      VkPipelineLayoutCreateInfo lc = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = nsl, .pSetLayouts = sl};
      if (vkCreatePipelineLayout(g_vk.dev, &lc, NULL, &cp->pl) != VK_SUCCESS) return NULL;
      VkComputePipelineCreateInfo pc = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = cp->pl,
-@@ -6300,7 +6595,9 @@ static int vk_dispatch(const p_dispatch *dp) {
+@@ -6394,7 +6688,9 @@ static int vk_dispatch(const p_dispatch *dp) {
      if (s->upsq >= 3) { if (ndve_run(s)) { g_dispatches++; C->ndraw++; } return 1; }   // the movie network's picture through (gfx_vk_upsq.inc), whatever the set: no pipeline binds it; left out when it cannot be
      if (!ok) return 0;
      if (s->upsq && upsq_run(s)) { g_dispatches++; C->ndraw++; return 1; }   // a game's upscaler network replaced (gfx_vk_upsq.inc)
@@ -1224,7 +1217,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      if (g_e5_need) { cpipe_t *ce = cpipe_e5(s, g_e5_need); if (!ce) return 0; cp = ce; }   // E5B9G9R9 storage images: the pipeline that packs RGB9E5 into their R32_UINT views
      g_cs_in_disp = 1; VkCommandBuffer c = cb(); g_cs_in_disp = 0; if (!c) return 0;
      if (gpu_args == 1 && C->seq != aseq && ind_again_on()) { RED_ONCE(202, "indirect dispatch %s: its chunk moved again after its arguments were looked up again: dropped", s->key); return 0; }
-@@ -6317,9 +6614,9 @@ static int vk_dispatch(const p_dispatch *dp) {
+@@ -6411,9 +6707,9 @@ static int vk_dispatch(const p_dispatch *dp) {
      vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p);
      vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pl, 0, 1, &set, s->ndyn, dyn);
      if (s->pool && !pool_bind(c, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pl)) return 0;
@@ -1237,7 +1230,7 @@ index 4edb9fb457e8..de4a9d6d530d 100644
      uint32_t bcid = bc_on() ? bc_begin(c, s->key, g, C->seq) : 0;   // DM_VK_BC (gfx_vk_bc.inc)
      if (dump_on()) LOG("[dump] dispatch %s: %s, groups %u %u %u%s (reads its counts from c0: %d); %s", s->key, !dp->ind ? "direct" : gpu_args == 1 ? "indirect, its counts from a pending GPU write" : gpu_args == 2 ? "indirect, its counts read in their placed pool" : "indirect, its counts read on the CPU",
 diff --git a/dm/android/gfx_vk_fileback.inc b/dm/android/gfx_vk_fileback.inc
-index 959385133961..9aa36811a543 100644
+index 9593851..9aa3681 100644
 --- a/dm/android/gfx_vk_fileback.inc
 +++ b/dm/android/gfx_vk_fileback.inc
 @@ -71,6 +71,18 @@ static int fb_overlaps_placed(uintptr_t lo, uintptr_t hi) {   // raw global memo
@@ -1546,10 +1539,10 @@ index 959385133961..9aa36811a543 100644
 +        low_ms / 1000.0, (unsigned long long)g_fk_lo, zs, (unsigned long long)atomic_load(&g_fk_skip_w));
  }
 diff --git a/dm/android/gfx_vk_gmem.inc b/dm/android/gfx_vk_gmem.inc
-index dae531b92c9d..a0c1aad3c9ad 100644
+index 0ff9a94..a084ce8 100644
 --- a/dm/android/gfx_vk_gmem.inc
 +++ b/dm/android/gfx_vk_gmem.inc
-@@ -48,6 +48,7 @@ typedef struct { VkStructureType sType; const void *pNext; void *pPlacedAddress;
+@@ -53,6 +53,7 @@ typedef struct { VkStructureType sType; const void *pNext; void *pPlacedAddress;
  #endif
  #include "gmem_table.h"   // the table's layout and the translator's lookup, free of Vulkan (dm/tools/tests/test_gmem_table.py)
  enum { GM_TAB_BYTES = GMEM_PAGED_BYTES, GM_LOG_BYTES = DMSH_GMEM_MAP_ENTRIES / 8, GM_SEEN = 256 };
@@ -1557,7 +1550,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
  // A piece's buffer is bound in place as whatever the game's buffer at that address is read as (gfx_vk_gmem_inplace.inc; a dispatch's write read as a vertex stream or a buffer
  // texture through fwd_hit), so it takes every buffer usage
  #define GM_USAGE (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | \
-@@ -238,7 +239,7 @@ static int gm_place1(uintptr_t lo, size_t n, gm_seg *s) {   // [lo, lo + n) as o
+@@ -246,7 +247,7 @@ static int gm_place1(uintptr_t lo, size_t n, gm_seg *s) {   // [lo, lo + n) as o
          unsigned char probe; if (vm_read_overwrite(mach_task_self(), lo, 1, (vm_address_t)&probe, NULL) != KERN_SUCCESS) {
              void *a = mmap((void *)lo, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
              if (a != (void *)lo || vkMapMemory(g_vk.dev, s->m, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) die("raw global memory: pool memory %#lx+%#zx lost in a failed placed map", (unsigned long)lo, n);
@@ -1566,7 +1559,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
          vkFreeMemory(g_vk.dev, s->m, NULL); vkDestroyBuffer(g_vk.dev, s->b, NULL); g_gm_on = 0; return 0;
      }
      uint64_t tp = gm_now(); g_gp_ns[3] += tp - tc;
-@@ -367,7 +368,8 @@ static int gm_place1_ahb(uintptr_t lo, size_t n, gm_seg *s) {   // as gm_place1,
+@@ -375,7 +376,8 @@ static int gm_place1_ahb(uintptr_t lo, size_t n, gm_seg *s) {   // as gm_place1,
          t_gn.what = 5; t_gn.q = q;
          void *a = mmap((void *)lo, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
          if (a != (void *)lo) die("raw global memory: pool memory %#lx+%#zx lost in a failed AHardwareBuffer map", (unsigned long)lo, n);
@@ -1576,7 +1569,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
      }
      munmap(p, n);
      uint64_t tp = gm_now(); g_gp_ns[3] += tp - ti;
-@@ -546,7 +548,7 @@ typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; uint64_t gen, seq; }
+@@ -562,7 +564,7 @@ typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; uint64_t gen, seq; }
  static void gm_selftest(void);   // DM_VK_RAW_GMEM_TEST (gfx_vk_gmem_check.inc)
  static gm_tab g_gt, g_gt_free[8]; static int g_ngt_free; static uint64_t g_gm_tab_new; static uint64_t g_gm_rd_seq;   // g_gm_rd_seq: gfx_vk_gmem_inplace.inc
  static int gm_tab_new(gm_tab *t) {   // a new table buffer, host-visible and mapped
@@ -1585,7 +1578,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
      if (vkCreateBuffer(g_vk.dev, &bc, NULL, &t->b) != VK_SUCCESS) return 0;
      VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, t->b, &mr);
      uint32_t mt = vkb_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-@@ -557,7 +559,7 @@ static int gm_tab_new(gm_tab *t) {   // a new table buffer, host-visible and map
+@@ -573,7 +575,7 @@ static int gm_tab_new(gm_tab *t) {   // a new table buffer, host-visible and map
      if (vkMapMemory(g_vk.dev, t->m, 0, VK_WHOLE_SIZE, 0, (void **)&t->p) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, t->m, NULL); vkDestroyBuffer(g_vk.dev, t->b, NULL); t->b = VK_NULL_HANDLE; return 0; }
      g_gm_tab_new++; return 1;
  }
@@ -1594,7 +1587,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
  // How much of the placed memory the helper's 2 MiB chunk hints reach (gmem_table.h): a hint covers a whole 2 MiB guest chunk inside one range, so a piece smaller than that, or
  // one not on a 2 MiB boundary, has none and every address in it that the invocation's cached entry doesn't hold takes the 13-step search (26 table loads). Said at 50, 100, 200
  // and 400 pieces (q291 diagnostic)
-@@ -578,34 +580,47 @@ static int gm_table(void) {
+@@ -594,34 +596,47 @@ static int gm_table(void) {
      pthread_mutex_lock(&g_cmu); uint64_t done = g_seq_done; pthread_mutex_unlock(&g_cmu);
      for (int i = 0; i < g_ngt_free; i++) if (g_gt_free[i].seq <= done) { t = g_gt_free[i]; g_gt_free[i] = g_gt_free[--g_ngt_free]; break; }
      if (!t.b && !gm_tab_new(&t)) return 0;
@@ -1650,7 +1643,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
      C->gm_st = 1; g_gm_stdraws++;
      return 1;
  }
-@@ -648,6 +663,19 @@ static int gml_which(uintptr_t lo, uintptr_t hi, uintptr_t *plo, uintptr_t *phi)
+@@ -664,6 +679,19 @@ static int gml_which(uintptr_t lo, uintptr_t hi, uintptr_t *plo, uintptr_t *phi)
      if (gml_on() && !g_gml_over && g_gml_stable >= GML_STABLE) for (int k = 0; k < g_gml_n && !r; k++) if (g_gml_lo[k] < hi && lo < g_gml_hi[k]) { *plo = g_gml_lo[k]; *phi = g_gml_hi[k]; r = 1; }
      pthread_mutex_unlock(&g_gml_mu); return r;
  }
@@ -1670,7 +1663,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
  static int gml_may(const chunk *c, uintptr_t lo, uintptr_t hi) {
      if (!gml_on()) return 1;
      pthread_mutex_lock(&g_gml_mu);
-@@ -664,7 +692,7 @@ static void gm_chunk_done(chunk *c) {
+@@ -680,7 +708,7 @@ static void gm_chunk_done(chunk *c) {
          pthread_mutex_lock(&g_gml_mu);
          for (int j = 0; j < GM_LOG_BYTES / 4; j++) for (uint32_t bits = w[j]; bits; bits &= bits - 1) {
              uint64_t e[3]; memcpy(e, t + (size_t)(j * 32 + __builtin_ctz(bits)) * DMSH_GMEM_MAP_ENTRY, sizeof e); any = 1; g_gm_logbits++;
@@ -1679,7 +1672,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
              if (gml_on() && !g_gml_over && gml_add((uintptr_t)e[0], (uintptr_t)e[1])) { added++;
                  if (g_gml_stable >= GML_STABLE) {   // learned after the fact: the reads let through while this chunk was pending are checked against it
                      uint64_t first = g_gmr_n > GML_RELIED ? g_gmr_n - GML_RELIED : 0;
-@@ -724,9 +752,9 @@ static void gm_stat(void) {
+@@ -740,9 +768,9 @@ static void gm_stat(void) {
          (unsigned long long)g_gm_overlap, (unsigned long long)g_gm_failed, (unsigned long long)g_gm_code_skipped, (unsigned long long)g_gm_waits, (unsigned long long)g_gm_tabs, (unsigned long long)g_gm_tab_new, (unsigned long long)g_gm_draws, (unsigned long long)g_gm_stdraws, (unsigned long long)g_gm_logs,
          (unsigned long long)g_gm_logbits, (unsigned long long)g_gm_store_hits, (unsigned long long)g_gm_unsynced, (unsigned long long)g_gm_synced);
      if (gml_on()) { pthread_mutex_lock(&g_gml_mu);
@@ -1692,7 +1685,7 @@ index dae531b92c9d..a0c1aad3c9ad 100644
      { uint64_t gmin = UINT64_MAX, gmax = 0; pthread_mutex_lock(&g_gm_mu);   // where the driver put them (a lost device's fault address is read against these: gm_fault_near)
        for (int i = 0; i < g_ngm; i++) if (g_gm[i].gpu) { if (g_gm[i].gpu < gmin) gmin = g_gm[i].gpu; if (g_gm[i].gpu + (g_gm[i].hi - g_gm[i].lo) > gmax) gmax = g_gm[i].gpu + (g_gm[i].hi - g_gm[i].lo); }
 diff --git a/dm/android/gfx_vk_gmem_check.inc b/dm/android/gfx_vk_gmem_check.inc
-index 593609aa4136..1ef88ddd9abb 100644
+index 593609a..1ef88dd 100644
 --- a/dm/android/gfx_vk_gmem_check.inc
 +++ b/dm/android/gfx_vk_gmem_check.inc
 @@ -19,13 +19,16 @@ static void gm_selftest(void) {
@@ -1723,7 +1716,7 @@ index 593609aa4136..1ef88ddd9abb 100644
          vkUpdateDescriptorSets(g_vk.dev, 2, w, 0, NULL);
          VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
 diff --git a/dm/android/gfx_vk_gmem_lazy.inc b/dm/android/gfx_vk_gmem_lazy.inc
-index 3f66f66a3427..baa4b19263c9 100644
+index 3f66f66..baa4b19 100644
 --- a/dm/android/gfx_vk_gmem_lazy.inc
 +++ b/dm/android/gfx_vk_gmem_lazy.inc
 @@ -20,7 +20,7 @@
@@ -1939,7 +1932,7 @@ index 3f66f66a3427..baa4b19263c9 100644
 -static int gm_sink_is(const uint64_t e[3]) { return g_sink_gpu && e[0] + e[2] == (g_gm_np ? 0 : g_sink_gpu); }
 +static int gm_sink_is(const uint64_t e[3], int np) { return g_sink_gpu && e[1] > e[0] && e[0] + e[2] == (np ? 0 : g_sink_gpu); }   // not entry 0 (empty; its delta the sink's with spv_gmbase)
 diff --git a/dm/android/gfx_vk_gmem_noptr.inc b/dm/android/gfx_vk_gmem_noptr.inc
-index 0e3d9a9fb787..192f190de555 100644
+index 0e3d9a9..192f190 100644
 --- a/dm/android/gfx_vk_gmem_noptr.inc
 +++ b/dm/android/gfx_vk_gmem_noptr.inc
 @@ -13,20 +13,41 @@
@@ -2129,7 +2122,7 @@ index 0e3d9a9fb787..192f190de555 100644
 +        (unsigned long long)atomic_load(&g_np_left), (unsigned long long)g_np_binds, (unsigned long long)atomic_load(&g_lm_np_twins));
  }
 diff --git a/dm/android/gfx_vk_iheap.inc b/dm/android/gfx_vk_iheap.inc
-index ca3c7ccb5bd8..4fcd8759cc84 100644
+index ca3c7cc..4fcd875 100644
 --- a/dm/android/gfx_vk_iheap.inc
 +++ b/dm/android/gfx_vk_iheap.inc
 @@ -14,33 +14,40 @@
@@ -2183,7 +2176,7 @@ index ca3c7ccb5bd8..4fcd8759cc84 100644
  #define IH_RESERVE ih_reserve()
  #define IH_EMPTY_KEEP (IH_RESERVE > 2 ? IH_RESERVE : 2)
 diff --git a/dm/android/gfx_vk_lmod.inc b/dm/android/gfx_vk_lmod.inc
-index 12f8c4d232e5..cef3b018493c 100644
+index 8fb3f08..246ce00 100644
 --- a/dm/android/gfx_vk_lmod.inc
 +++ b/dm/android/gfx_vk_lmod.inc
 @@ -7,8 +7,11 @@
@@ -2207,7 +2200,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      uint32_t *gl = NULL; size_t gln = spv_fit_gmloop(code, n, path, &gl); if (gln) { free(code); code = gl; n = gln; }   // after them: the helpers' searches as loops (spv_gmloop.h)
      uint32_t *np = NULL; size_t npn = gm_np_code(code, n, path, first, &np); if (npn) { free(code); code = np; n = npn; }   // raw memory without physical pointers (spv_noptr.h)
      uint32_t *vi = NULL; size_t vn = spv_fit_vsinit(code, n, path, &vi); if (vn) { free(code); code = vi; n = vn; }   // vertex outputs start as (0,0,0,1)
-@@ -118,15 +122,19 @@ static VkShaderModule lm_create(const uint32_t *code, size_t nw, const char *wha
+@@ -119,15 +123,19 @@ static VkShaderModule lm_create(const uint32_t *code, size_t nw, const char *wha
  }
  // The module of a .spv file (and a fragment shader's variant): its identifier where the GPU takes identifiers, else made now. NULL: no file, or the driver refused it
  static int pw_worker_of(int tid); int vk_prewarm_state(void);   // gfx_vk_draw.inc
@@ -2229,7 +2222,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      char f[768]; if (miss || alpha || tff || t_lm_bz) snprintf(f, sizeof f, "%s/%s.m%x.a%d.t%d%s", dir, b, miss, alpha, tff, t_lm_bz ? ".z" : ""); else snprintf(f, sizeof f, "%s/%s", dir, b);
      int fd = open(f, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); if (fd < 0) return;
      ssize_t w = write(fd, code, n * 4); (void)w; close(fd);
-@@ -149,12 +157,28 @@ static uint32_t *lm_load(const char *path, uint32_t miss, int alpha, int tff, ui
+@@ -150,12 +158,28 @@ static uint32_t *lm_load(const char *path, uint32_t miss, int alpha, int tff, ui
      free(code); *n = nw; return w;
  }
  static int lm_nogmc_known(const char *path, uint32_t miss, int alpha, int tff);   // below (lm_retry)
@@ -2260,7 +2253,7 @@ index 12f8c4d232e5..cef3b018493c 100644
          int k = atomic_fetch_add(&g_lm_play, 1); uint64_t ns = clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0; atomic_fetch_add(&g_lm_play_ns, ns);
          const char *b = strrchr(path, '/');
          if (k < 48) LOG("[vk] module made in play: %s (inputs dropped %#x, alpha %d, form %d, e5 %#llx, bilinear %d, blend rule %d) in %.2f ms (%d so far, %.0f ms)", b ? b + 1 : path, miss, alpha, tff,
-@@ -162,7 +186,7 @@ static lmod *lm_new_x(const char *path, uint32_t miss, int alpha, int tff, uint6
+@@ -163,7 +187,7 @@ static lmod *lm_new_x(const char *path, uint32_t miss, int alpha, int tff, uint6
      lm_dump(path, miss, alpha, tff, code, n);
      code = lm_load(path, miss, alpha, tff, code, &n);
      size_t pl = strlen(path) + 1; lmod *l = calloc(1, sizeof *l + pl); if (!l) { free(code); return NULL; }
@@ -2269,7 +2262,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      if (g_smid) {
          VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = n * 4, .pCode = code};
          VkShaderModuleIdentifierEXT id = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_IDENTIFIER_EXT};
-@@ -170,7 +194,7 @@ static lmod *lm_new_x(const char *path, uint32_t miss, int alpha, int tff, uint6
+@@ -171,7 +195,7 @@ static lmod *lm_new_x(const char *path, uint32_t miss, int alpha, int tff, uint6
          l->idn = id.identifierSize < sizeof l->id ? id.identifierSize : (uint32_t)sizeof l->id; memcpy(l->id, id.identifier, l->idn);
          if (l->idn) atomic_fetch_add(&g_lm_ids, 1);
      }
@@ -2278,7 +2271,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      free(code); return l;
  }
  static lmod *lm_new_e(const char *path, uint32_t miss, int alpha, uint64_t e5, const spv_bmap *bm, int *b0) { return lm_new_x(path, miss, alpha, 0, e5, NULL, bm, b0); }
-@@ -196,9 +220,9 @@ static lmod *lm_new(const char *path, uint32_t miss, const spv_bmap *bm, int *b0
+@@ -197,9 +221,9 @@ static lmod *lm_new(const char *path, uint32_t miss, const spv_bmap *bm, int *b0
  #define LM_BZ_NONE ((lmod *)(uintptr_t)1)
  static lmod *lm_bz_twin(lmod *m) {
      lmod *t = atomic_load(&m->bzt); if (t) return t == LM_BZ_NONE ? NULL : t;
@@ -2290,7 +2283,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      lmod *none = NULL;
      if (!atomic_compare_exchange_strong(&m->bzt, &none, t ? t : LM_BZ_NONE)) {   // another thread's pipeline made it meanwhile: its twin, ours dropped
          if (t) { VkShaderModule sm = atomic_load(&t->m); if (sm) vkDestroyShaderModule(g_vk.dev, sm, NULL); free(t); }
-@@ -208,8 +232,8 @@ static lmod *lm_bz_twin(lmod *m) {
+@@ -209,8 +233,8 @@ static lmod *lm_bz_twin(lmod *m) {
      return t;
  }
  static VkShaderModule lm_module_make(lmod *l) {   // a module made from l's file again, as it was made: the caller's (VK_NULL_HANDLE: the driver refused it)
@@ -2301,7 +2294,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      code = lm_load(l->path, l->miss, l->alpha, l->tff, code, &n); t_lm_bz = wbz; if (!code) return VK_NULL_HANDLE;
      VkShaderModule made = lm_create(code, n, l->path); free(code); return made;
  }
-@@ -321,18 +345,61 @@ static VkPipelineCache pcache_lm(lmod *const *lms, uint32_t ns) {
+@@ -322,18 +346,61 @@ static VkPipelineCache pcache_lm(lmod *const *lms, uint32_t ns) {
  #undef LM_FNV
      return pcache_shard(h ^ (h >> 16));
  }
@@ -2366,7 +2359,7 @@ index 12f8c4d232e5..cef3b018493c 100644
      const char *b = strrchr(lms[0]->path, '/'); b = b ? b + 1 : lms[0]->path;
      static _Atomic int nlog;
      if (r != VK_SUCCESS) {
-@@ -343,6 +410,7 @@ static VkResult lm_retry(VkGraphicsPipelineCreateInfo *gp, VkComputePipelineCrea
+@@ -344,6 +411,7 @@ static VkResult lm_retry(VkGraphicsPipelineCreateInfo *gp, VkComputePipelineCrea
      }
      for (uint32_t i = 0; i < ns; i++) if (tw[i]) {
          lmod *none = NULL;
@@ -2374,7 +2367,7 @@ index 12f8c4d232e5..cef3b018493c 100644
          if (!atomic_compare_exchange_strong(&lms0[i]->lite, &none, tw[i])) continue;   // another thread's twin got there first (this one stays alive: its module is in the pipeline)
          char k[3][17]; const char *sh[4]; lm_gmc_keys(tw[i]->path, tw[i]->miss, tw[i]->alpha, tw[i]->tff, k, sh); lfail_add('m', sh); }
      if (atomic_fetch_add(&nlog, 1) < 8) LOG("[vk] pipeline of %s refused by the driver (VkResult %d) with the raw memory helpers' entry cache (spv_gmcache): made without it in %.1f s, "
-@@ -360,7 +428,7 @@ static VkResult lm_pipeline(VkGraphicsPipelineCreateInfo *gp, VkComputePipelineC
+@@ -361,7 +429,7 @@ static VkResult lm_pipeline(VkGraphicsPipelineCreateInfo *gp, VkComputePipelineC
      VkPipelineShaderStageModuleIdentifierCreateInfoEXT sid[5]; int byid = 0;
      for (uint32_t i = 0; i < ns; i++) {
          st[i].module = atomic_load(&lms[i]->m);
@@ -2383,7 +2376,7 @@ index 12f8c4d232e5..cef3b018493c 100644
                                                                                           .identifierSize = lms[i]->idn, .pIdentifier = lms[i]->id};
                               st[i].pNext = &sid[i]; byid = 1; }
      }
-@@ -376,10 +444,15 @@ static VkResult lm_pipeline(VkGraphicsPipelineCreateInfo *gp, VkComputePipelineC
+@@ -377,10 +445,15 @@ static VkResult lm_pipeline(VkGraphicsPipelineCreateInfo *gp, VkComputePipelineC
          atomic_fetch_add(&g_lm_miss, 1); *out = VK_NULL_HANDLE;
          for (uint32_t i = 0; i < ns; i++) if (!st[i].module) { st[i].pNext = NULL; if (!(st[i].module = lm_module(lms[i]))) return VK_ERROR_INITIALIZATION_FAILED; }
      }
@@ -2401,15 +2394,15 @@ index 12f8c4d232e5..cef3b018493c 100644
      if (pr == VK_SUCCESS) lm_pstats(*out, lms, ns);
      return pr;
 diff --git a/dm/android/gfx_vk_memreport.inc b/dm/android/gfx_vk_memreport.inc
-index e1a15da6600b..2ace68497413 100644
+index e1a15da..068cfee 100644
 --- a/dm/android/gfx_vk_memreport.inc
 +++ b/dm/android/gfx_vk_memreport.inc
 @@ -22,13 +22,119 @@ static const char *const g_mr_names[MR_TYPES] = {"unknown", "instance", "physica
      "image", "event", "query pool", "buffer view", "image view", "shader module", "pipeline cache", "pipeline layout", "render pass", "pipeline", "set layout", "sampler",
      "descriptor pool", "descriptor set", "framebuffer", "command pool", "other"};
  
-+// The process's mappings (lines of /proc/self/maps) and the kernel's limit on them (vm.max_map_count), for a crash dump (pb_dump) and the reports' lines. Only open, read
-+// and close, so a crash handler may call it. Why: on an Ayn Odin 2 Portal (Adreno 740, driver 512.676) Ocarina of Time ended twice in a start-up list compiled beside play,
++// The process's mappings (lines of /proc/self/maps) and the kernel's limit on them (vm.max_map_count), for the reports' lines (a crash dump counts
++// them by kind: gfx_vk_maps.inc). Why: on an Ayn Odin 2 Portal (Adreno 740, driver 512.676) Ocarina of Time ended twice in a start-up list compiled beside play,
 +// scudo's "internal map failure (NO MEMORY)" and failed mallocs on four compile threads at once, with 5 GB of memory free and 96 of the 512 GB address space used.
 +// -1: unreadable
 +static int mr_maps(int *limit) {
@@ -2535,7 +2528,7 @@ index e1a15da6600b..2ace68497413 100644
          if (g_mr_total >= g_mr_next) { while (g_mr_next <= g_mr_total) g_mr_next += 256ll << 20; mr_log("passed another 256 MB"); }
          else if (now.tv_sec - g_mr_last.tv_sec >= 10) mr_log("10 s");
 diff --git a/dm/android/gfx_vk_mesh.inc b/dm/android/gfx_vk_mesh.inc
-index 9dca2d008311..2b889e7a9ab9 100644
+index 9dca2d0..2b889e7 100644
 --- a/dm/android/gfx_vk_mesh.inc
 +++ b/dm/android/gfx_vk_mesh.inc
 @@ -59,7 +59,7 @@ static int vk_mesh_draw_(const p_draw *dw) {
@@ -2548,7 +2541,7 @@ index 9dca2d008311..2b889e7a9ab9 100644
      // a task shader's workgroups are the draw's; with none, the mesh shader's. Past the device's X limit (65,535 on the Adreno 840) the draw goes in parts, each with its own first
      uint32_t first = (uint32_t)dw->first, left = (uint32_t)dw->count, mx = g_mesh_max[k.sh[2] ? 0 : 1];
 diff --git a/dm/android/gfx_vk_meshemu.inc b/dm/android/gfx_vk_meshemu.inc
-index 9f6ec4f53a5e..44b330ec5ac1 100644
+index 9f6ec4f..44b330e 100644
 --- a/dm/android/gfx_vk_meshemu.inc
 +++ b/dm/android/gfx_vk_meshemu.inc
 @@ -34,6 +34,7 @@ static uint64_t g_me_why[MS_N];
@@ -2765,7 +2758,7 @@ index 9f6ec4f53a5e..44b330ec5ac1 100644
      return 1;
  }
 diff --git a/dm/android/gfx_vk_mpress.inc b/dm/android/gfx_vk_mpress.inc
-index 69f6f0aa3ffd..e0f8897a63e2 100644
+index 69f6f0a..e0f8897 100644
 --- a/dm/android/gfx_vk_mpress.inc
 +++ b/dm/android/gfx_vk_mpress.inc
 @@ -1,6 +1,7 @@
@@ -2854,7 +2847,7 @@ index 69f6f0aa3ffd..e0f8897a63e2 100644
 +    if (maps > 0 && lim > 0 && maps > lim / 4) { char t[512]; mr_maps_top(t, sizeof t); LOG("[vk] mappings: %d of the kernel's %d; the most: %s", maps, lim, t); }
  }
 diff --git a/dm/android/gfx_vk_npu.inc b/dm/android/gfx_vk_npu.inc
-index 9bd67009ecc3..d289d9cd7c5d 100644
+index 5626997..3000f79 100644
 --- a/dm/android/gfx_vk_npu.inc
 +++ b/dm/android/gfx_vk_npu.inc
 @@ -18,7 +18,13 @@
@@ -2872,18 +2865,21 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
  // DM_VK_NPU_CHECK=n: every n-th network dispatch run split is run whole as well, on the same input, and the two outputs compared (the frame waits for it: a diagnostic)
  // DM_VK_NPU_SAVE=n: the n-th one's buffers (the dump, the result, the network's weights) written to <external files>/npu_<key>_{dump,res,wts}.bin, with the group counts in
  // npu_<key>.txt: what the NPU's network is checked against (game data: they go to the work folder, never into the repository)
-@@ -37,8 +43,9 @@ static int npu_mode(void) {
+@@ -37,11 +43,12 @@ static int npu_mode(void) {
  // DM_VK_NPU=gpu (a test), or no NPU device (LauncherNpu.npuOn). Turned on after the start, the next dispatch reads the weights back and the NPU thread makes the graph,
  // as at a start (npu_run_npu, weights not read); its buffers are made mapped, as the NPU's are (npu_bufs), when they are first made under it. Turned off, what was made stays for
  // the next time; a run in flight completes, and its chunk's wait was recorded with it
 +int npu_rt_device(void);   // npu_rt.c
+ enum { NCK_NONE, NCK_PASS, NCK_FAIL };
+ static _Atomic int g_npu_ck;   // the check of this phone's NPU (npu_checked): not looked at, passed, not passed (the NPU off for the session, the menu without its switch)
  int vk_npu_live(int v) {
+     if (atomic_load(&g_npu_ck) == NCK_FAIL) return -1;
 -    if (!getenv("DM_VK_NPU") || access("/dev/fastrpc-cdsp", F_OK)) return -1;
 +    if (!getenv("DM_VK_NPU") || !npu_rt_device()) return -1;
      int m = npu_mode(); if (m == NPU_GPU) return -1;
      int want = v > 0 ? NPU_NPU : NPU_OFF;
      if (v >= 0 && want != m) { atomic_store(&g_npu_m, want); m = want;
-@@ -46,12 +53,15 @@ int vk_npu_live(int v) {
+@@ -49,12 +56,15 @@ int vk_npu_live(int v) {
      return m == NPU_NPU;
  }
  #include "npu_rt.h"
@@ -2901,7 +2897,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
                  uint32_t base, in_step, in_extra, in_x, in_x_extra, out_step, out_x, in_pitch, out_pitch; npu_shape sh; } npu_net;   // the frame layout (spv_npu_split.py): where tiles and blocks lie in the dump and the result; the tile's row pitches (halves); the network's shape   // pw: the in-part copying the weights too (SpecId 901); pb: the network with VK_PIPELINE_CREATE_DISPATCH_BASE_BIT (the row split)
  #define NPU_NETS 8
  static npu_net g_npu_net[NPU_NETS]; static int g_npu_nnet;
-@@ -110,11 +120,15 @@ static int npu_bufs(VkDeviceSize nd, VkDeviceSize nr) {
+@@ -113,11 +123,15 @@ static int npu_bufs(VkDeviceSize nd, VkDeviceSize nr) {
      LOG("[vk] DM_VK_NPU: its buffers %.1f MB (dump) and %.1f MB (result)", nd / 1e6, nr / 1e6);
      return 1;
  }
@@ -2918,7 +2914,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
      char p[700]; snprintf(p, sizeof p, "%s/%s.npu.json", g_spv_dir, s->key);
      size_t n = 0; char *j = spv_file(p, &n); jv v; memset(&v, 0, sizeof v);
      if (!j) { LOG("[vk] DM_VK_NPU: upscaler network %s has no parts in the shaders' overlay (%s.over): it runs whole", s->key, g_spv_dir); return NULL; }
-@@ -129,7 +143,7 @@ static npu_net *npu_net_get(const vshader *s) {
+@@ -132,7 +146,7 @@ static npu_net *npu_net_get(const vshader *s) {
      js_free(&v); free(j);
      if (!e->words || !e->ls || !e->base || !e->in_step || !e->in_x || !e->out_step || !e->out_x || (e->in_x_extra & 1)) {
          LOG("[RED] [vk] DM_VK_NPU: %s has no frame layout (tile_words, local_size, frame_base, in_*, out_*: an older spv_npu_split.py's): upscaler network %s runs whole", p, s->key); return NULL; }
@@ -2927,7 +2923,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
      if (!npu_init()) return NULL;
      VkDescriptorSetLayout sl[2] = {s->dsl, g_npu_dsl};
      VkPipelineLayoutCreateInfo lc = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 2, .pSetLayouts = sl};
-@@ -137,10 +151,8 @@ static npu_net *npu_net_get(const vshader *s) {
+@@ -140,10 +154,8 @@ static npu_net *npu_net_get(const vshader *s) {
      static int qcom = -1; if (qcom < 0) { const char *q = getenv("DM_VK_SPV_QCOM"); qcom = g_qcom_driver && !(q && *q == '0'); }
      uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
      for (int i = 0; i < 3; i++) {
@@ -2940,7 +2936,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
          if (!e->m[i]) { LOG("[RED] [vk] DM_VK_NPU: %s of upscaler network %s is not in the overlay or not a module: it runs whole", k_npu_part[i], s->key); return NULL; }
          VkComputePipelineCreateInfo pc = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = e->pl,
              .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .pName = "main"}};
-@@ -151,6 +163,29 @@ static npu_net *npu_net_get(const vshader *s) {
+@@ -154,6 +166,29 @@ static npu_net *npu_net_get(const vshader *s) {
          e->sh.stages, e->sh.stride, e->sh.block, e->sh.block, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0) / 1e6);
      return e;
  }
@@ -2970,7 +2966,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
  static VkPipeline npu_pw(npu_net *e) {   // the in-part with SpecId 901 true: each workgroup copies the network's weights into set 1's binding 2 as well; made at first use
      static int failed; if (e->pw || failed) return e->pw;
      VkBool32 on = VK_TRUE; VkSpecializationMapEntry me = {901, 0, sizeof on}; VkSpecializationInfo si = {1, &me, sizeof on, &on};
-@@ -225,9 +260,9 @@ static int npu_check(VkCommandBuffer c, const npu_net *e, const vshader *s, VkDe
+@@ -228,9 +263,9 @@ static int npu_check(VkCommandBuffer c, const npu_net *e, const vshader *s, VkDe
      return 1;
  }
  // ---- DM_VK_NPU=npu: the NPU thread. Jobs from the replay's thread: NJ_BUILD (the weights in once chunk seq completes: the runtime loaded, the graph made) and NJ_RUN
@@ -2982,7 +2978,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
  static npu_slot g_npu_slot[NPU_RING]; static unsigned g_npu_next;
  // The watchdog (npu_watch): a run the NPU has not finished in NPU_STUCK_MS would hold the GPU in its wait on b until the driver calls it a GPU hang (the game lost). The
  // thread marks the run it is in (g_npu_in_run: the slot + 1, its start in ms); the watchdog takes a run that is too long by clearing that mark, sets its b and every
-@@ -244,38 +279,111 @@ int vk_hud_npu(float *ms, float *busy) {   // runs since the last call (0: no ro
+@@ -247,20 +282,83 @@ int vk_hud_npu(float *ms, float *busy) {   // runs since the last call (0: no ro
      return (int)n;
  }
  static _Atomic int g_npu_in_run, g_npu_gave_up; static _Atomic uint64_t g_npu_run_t0; static npu_size *_Atomic g_npu_run_sz;
@@ -3075,6 +3071,16 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
 +    }
 +}
  static char g_npu_dir[600], g_npu_ext[600];
+ static int npu_paths(void) {   // the runtime's folder, and the one a tester's copies are taken from
+     const char *dm_android_int_dir(void), *dm_android_ext_dir(void); const char *in = dm_android_int_dir(), *ex = dm_android_ext_dir();
+@@ -312,26 +410,36 @@ static int npu_checked(void) {   // 1: the NPU may be used. 0: not, and off for
+ }
+ // Before the game (front_android.c prep_thread), where the upscaler is to run on the NPU
+ void vk_npu_check_first(void) {
+-    const char *u = getenv("DM_VK_UPSCALER"); if (npu_mode() != NPU_NPU || (u && *u && strcmp(u, "game")) || access("/dev/fastrpc-cdsp", R_OK | W_OK) || !npu_paths()) return;   // (no device: the network's first dispatch says so)
++    const char *u = getenv("DM_VK_UPSCALER"); if (npu_mode() != NPU_NPU || (u && *u && strcmp(u, "game")) || !npu_rt_device() || !npu_paths()) return;   // (no device: the network's first dispatch says so)
+     npu_checked();
+ }
  // The selftest: <ext>/npu/npu_<key>_dump.bin and _res.bin (a frame DM_VK_NPU=gpu DM_VK_NPU_SAVE wrote, pushed back) run through the session once its graph is made: the
  // NPU's result against the GPU's for the NPU's rows (its blocks' out_x halves a row), and 20 runs timed. The files are in either layout: the frame layout's (as the
  // buffers are now) or the earlier tiles one after another (fa3033d05c0a41d6's: 1408 words each, 34 x 72 halves of luma, results in rows of 88 halves; the tile's pitches
@@ -3110,7 +3116,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
          tiles = 1;
          const _Float16 *d = (const _Float16 *)(const void *)f[0], *r = (const _Float16 *)(const void *)f[1]; uint32_t hw = e->words * 2;   // halves a tile
          for (uint32_t gy = 0; gy < rows; gy++) for (uint32_t x = 0; x < gx; x++) {
-@@ -300,69 +408,87 @@ static void npu_selftest(npu_net *e, npu_sess *ss, uint32_t gx, uint32_t rows) {
+@@ -356,70 +464,88 @@ static void npu_selftest(npu_net *e, npu_sess *ss, uint32_t gx, uint32_t rows) {
      double cu = n ? suu - su * su / n : 0, cv = n ? svv - sv * sv / n : 0, corr = cu > 0 && cv > 0 ? (suv - su * sv / n) / sqrt(cu * cv) : 0;
      // fp16 against fp16 in another order: the six-stage networks' outputs are small differences of large sums, so a texel may differ by several percent of the range
      // (8df148d58b7cbe8e's GPU result against the exact model: 0.016 of 0.55 at most, mean 0.0001); a wrong graph shows in the correlation
@@ -3159,6 +3165,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
 +            const int build = j.kind == NJ_BUILD;
 +            if (!build) ss = j.z->sess;
 +            else if (!npu_rt_load(g_npu_dir, g_npu_ext, why, sizeof why)) LOG("[RED] [npu] the NPU's runtime: %s: upscaler network %s runs whole on the GPU", why, e->key);
+             else if (!npu_checked()) { }   // (said there; the NPU is off for the session)
              else if (!(ss = npu_rt_make(g_npu_dir, e->key, e->w, 4096, &e->sh, e->in_step * j.rows + e->in_extra, e->in_x * j.gx + e->in_x_extra, e->out_step * j.rows, e->out_x * j.gx, why, sizeof why)))
                  LOG("[RED] [npu] upscaler network %s, %ux%u groups: %s: it runs whole on the GPU at that size", e->key, j.gx, j.rows, why);
 -            if (!ss) { atomic_store(&j.z->st, -1); dm_render_rows_busy(-1); continue; }
@@ -3232,7 +3239,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
          }
      }
      return NULL;
-@@ -370,7 +496,7 @@ static void *npu_thread(void *arg) {
+@@ -427,7 +553,7 @@ static void *npu_thread(void *arg) {
  static int npu_push(npu_job j) {   // 0: the queue is full (the job not taken)
      pthread_mutex_lock(&g_npu_mx);
      int ok = g_npu_qt - g_npu_qh < NPU_JOBS;
@@ -3241,8 +3248,8 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
      pthread_mutex_unlock(&g_npu_mx);
      return ok;
  }
-@@ -398,7 +524,7 @@ static int npu_npu_init(void) {   // the slots' events and the thread, once
-     snprintf(g_npu_dir, sizeof g_npu_dir, "%s/npu", in); snprintf(g_npu_ext, sizeof g_npu_ext, "%s/npu", ex && *ex ? ex : in);
+@@ -453,7 +579,7 @@ static int npu_npu_init(void) {   // the slots' events and the thread, once
+     if (!npu_paths()) return 0;
      VkEventCreateInfo ec = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
      for (int i = 0; i < NPU_RING; i++)
 -        if (vkCreateEvent(g_vk.dev, &ec, NULL, &g_npu_slot[i].a) != VK_SUCCESS || vkCreateEvent(g_vk.dev, &ec, NULL, &g_npu_slot[i].b) != VK_SUCCESS) {
@@ -3250,7 +3257,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
              LOG("[RED] [npu] no events for the NPU's hand-over: the upscaler network runs whole"); return 0; }
      pthread_t t; if (pthread_create(&t, NULL, npu_thread, NULL)) { LOG("[RED] [npu] no NPU thread: the upscaler network runs whole"); return 0; }
      pthread_detach(t);
-@@ -406,8 +532,8 @@ static int npu_npu_init(void) {   // the slots' events and the thread, once
+@@ -461,8 +587,8 @@ static int npu_npu_init(void) {   // the slots' events and the thread, once
      st = 1; return 1;
  }
  // DM_VK_NPU_ROWS=k: the row split. The NPU takes the first k rows of workgroups (their in-part, its middle, their out-part), and the GPU runs the network whole on the
@@ -3261,7 +3268,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
  static uint32_t npu_rows(uint32_t ny) {
      static long k = -2; if (k == -2) { const char *v = getenv("DM_VK_NPU_ROWS"); k = v && *v ? atol(v) : 0; if (k > 0) LOG("[vk] DM_VK_NPU_ROWS=%ld: the NPU takes the network's first %ld rows of workgroups, the GPU the rest at the same time", k, k); }
      return k > 0 && (uint32_t)k < ny ? (uint32_t)k : ny;
-@@ -431,8 +557,20 @@ static void npu_disp_base(VkCommandBuffer c, VkPipeline p, VkPipelineLayout pl,
+@@ -486,8 +612,20 @@ static void npu_disp_base(VkCommandBuffer c, VkPipeline p, VkPipelineLayout pl,
      crumb('c', "npu_gpu_rows", s->key, gx, ny);
      if (pr_i >= 0) { g_prof[pr_i].s1 = C->npq++; vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, C->pq, (uint32_t)g_prof[pr_i].s1); }
  }
@@ -3284,7 +3291,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
      if (!npu_npu_init() || atomic_load(&g_npu_gave_up)) return 0;   // (given up: the watchdog's)
      uint32_t k = npu_rows(g[1]); VkPipeline pb = VK_NULL_HANDLE;
      if (k < g[1] && !(pb = npu_pb(e, s, wpl))) k = g[1];
-@@ -442,45 +580,74 @@ static int npu_run_npu(VkCommandBuffer c, npu_net *e, const vshader *s, VkDescri
+@@ -497,45 +635,74 @@ static int npu_run_npu(VkCommandBuffer c, npu_net *e, const vshader *s, VkDescri
      npu_size *z = NULL; for (int i = 0; i < e->nsz; i++) if (e->sz[i].gx == g[0] && e->sz[i].rows == k) { z = &e->sz[i]; break; }
      if (!z) {   // a count of workgroups the network has no graph for yet: the thread makes one (the network whole meanwhile)
          if (ws == 1) return 0;   // the weights being read for another size: this one is asked for once they are kept
@@ -3377,7 +3384,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
      if (!npu_bufs(npu_dump_bytes(e, g[0], g[1]), npu_res_bytes(e, g[0], g[1]))) return 0;
      VkCommandBuffer c = cb(); if (!c) return 0;
      cb_barrier();
-@@ -488,7 +655,8 @@ static int npu_run(const vshader *s, VkDescriptorSet set, const uint32_t *dyn, c
+@@ -543,7 +710,8 @@ static int npu_run(const vshader *s, VkDescriptorSet set, const uint32_t *dyn, c
      g_npu_runs++;
      if (npu_mode() == NPU_NPU) {
          if (check > 0 || save > 0) RED_ONCE(233, "DM_VK_NPU_CHECK and DM_VK_NPU_SAVE are DM_VK_NPU=gpu's: not with npu");
@@ -3388,7 +3395,7 @@ index 9bd67009ecc3..d289d9cd7c5d 100644
      if (check > 0 && g_npu_runs % (uint64_t)check == 0 && (long)g_npu_runs != save && npu_check(c, e, s, set, dyn, g, whole, wpl)) { bf_reset(); return 1; }   // (the run to save is not a check's)
      VkPipeline pw = save > 0 && (long)g_npu_runs == save ? npu_pw(e) : VK_NULL_HANDLE;
 diff --git a/dm/android/gfx_vk_pcx.inc b/dm/android/gfx_vk_pcx.inc
-index cc6e4929729e..558df9355b79 100644
+index cc6e492..558df93 100644
 --- a/dm/android/gfx_vk_pcx.inc
 +++ b/dm/android/gfx_vk_pcx.inc
 @@ -16,7 +16,9 @@
@@ -3403,10 +3410,10 @@ index cc6e4929729e..558df9355b79 100644
  static pc_lean_t g_pc_lean[PC_SHARDS_MAX];
  static int64_t g_pcx_nlist;   // the start-up list's whole count at this start (pcx_decide)
 diff --git a/dm/android/gfx_vk_rec.inc b/dm/android/gfx_vk_rec.inc
-index d57986a1cd57..dd17dfeae20b 100644
+index 5f634ad..c4495f3 100644
 --- a/dm/android/gfx_vk_rec.inc
 +++ b/dm/android/gfx_vk_rec.inc
-@@ -323,11 +323,11 @@ static uint64_t rec_submit(VkCommandBuffer cb, VkFence f, VkResult *res, uint64_
+@@ -337,11 +337,11 @@ static uint64_t rec_submit(VkCommandBuffer cb, VkFence f, VkResult *res, uint64_
      uint8_t *r = rq_take(R_SUBMIT, cb, sizeof(rq_hdr) + sizeof(a_submit)); *(a_submit *)(void *)(r + sizeof(rq_hdr)) = (a_submit){f, res, ts, rec_time_on() ? clock_gettime_nsec_np(CLOCK_MONOTONIC) : 0}; rq_push(r);
      return ++g_rq_subs_queued;
  }
@@ -3423,7 +3430,7 @@ index d57986a1cd57..dd17dfeae20b 100644
      if (!rec_on()) return vkEndCommandBuffer(cb);
 diff --git a/dm/android/gm_merge_rule.h b/dm/android/gm_merge_rule.h
 new file mode 100644
-index 000000000000..80f2fc2ea612
+index 0000000..80f2fc2
 --- /dev/null
 +++ b/dm/android/gm_merge_rule.h
 @@ -0,0 +1,16 @@
@@ -3444,7 +3451,7 @@ index 000000000000..80f2fc2ea612
 +// a pool placed whole in more pieces than it needs: merged for its one table entry (spv_gmbase.h), or as few as it can have
 +static inline int gmr_full(int whole, uint32_t pieces, uint64_t size, uint64_t piece) { return whole && pieces > gmr_least(size, piece); }
 diff --git a/dm/android/mem_press.h b/dm/android/mem_press.h
-index 808ef053f66f..268c1980c7bb 100644
+index 808ef05..268c198 100644
 --- a/dm/android/mem_press.h
 +++ b/dm/android/mem_press.h
 @@ -27,3 +27,54 @@ static inline uint64_t mp_age(int level, uint64_t age, uint64_t low_age, uint64_
@@ -3503,10 +3510,10 @@ index 808ef053f66f..268c1980c7bb 100644
 +    return b ? b : 1;
 +}
 diff --git a/dm/android/npu_rt.c b/dm/android/npu_rt.c
-index 4b644d38ca42..26591738e72d 100644
+index ddcfe9f..112ac8c 100644
 --- a/dm/android/npu_rt.c
 +++ b/dm/android/npu_rt.c
-@@ -24,6 +24,7 @@
+@@ -25,6 +25,7 @@
  #include <stdlib.h>
  #include <string.h>
  #include <sys/stat.h>
@@ -3514,7 +3521,7 @@ index 4b644d38ca42..26591738e72d 100644
  #include <time.h>
  #include <unistd.h>
  #include <CommonCrypto/CommonDigest.h>
-@@ -32,9 +33,12 @@
+@@ -33,9 +34,12 @@
  #define NLOG(...) do { flockfile(stderr); fprintf(stderr, "[dm] " __VA_ARGS__); fputc('\n', stderr); funlockfile(stderr); } while (0)   // dm.h's LOG
  
  // The runtime's files: name, size, SHA-256 (the launcher's download pins the same; the archives' own: onnxruntime-android-qnn-1.21.0.aar, qnn-runtime-2.53.0.aar).
@@ -3530,7 +3537,7 @@ index 4b644d38ca42..26591738e72d 100644
      {"libQnnSystem.so", 4319464, "edb7a38e50fb1351aa45a21150bf7b21f04ee9ff1276d4e420c23d5462141de3"},
      {"libQnnHtpV79Stub.so", 816224, "857c2ee1ffc341c92284a4247f0259b1a6179fd6cc62d680266368c49589ed7e"},
      {"libQnnHtpPrepare.so", 91626448, "76c4c6aebd2a8b2d1b124c883204fec671eb3b8294a9efe95f47b60198a54757"},
-@@ -44,8 +48,35 @@ static const struct { const char *name; long size; const char *sha; } k_npu_file
+@@ -45,8 +49,35 @@ static const struct { const char *name; long size; const char *sha; } k_npu_file
  };
  #define NPU_NFILES (sizeof k_npu_files / sizeof *k_npu_files)
  #define NPU_NLOAD 5
@@ -3567,7 +3574,7 @@ index 4b644d38ca42..26591738e72d 100644
  static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
  
  // ---- the files: a copy in ext (a tester's adb push) taken into dir when its SHA-256 is the pinned one; in dir, a file of the pinned size counts (only the app writes there)
-@@ -73,12 +104,13 @@ static int ort_err(OrtStatus *s, char *why, size_t n, const char *what) {   // 1
+@@ -74,12 +105,13 @@ static int ort_err(OrtStatus *s, char *why, size_t n, const char *what) {   // 1
      why_set(why, n, "%s: %s", what, g_ort->GetErrorMessage(s)); g_ort->ReleaseStatus(s); return 0;
  }
  
@@ -3583,7 +3590,7 @@ index 4b644d38ca42..26591738e72d 100644
      mkdir(dir, 0700);
      char p[700], q[700];
      for (size_t i = 0; i < NPU_NFILES; i++) {
-@@ -90,7 +122,7 @@ int npu_rt_load(const char *dir, const char *ext, char *why, size_t nwhy) {
+@@ -91,7 +123,7 @@ int npu_rt_load(const char *dir, const char *ext, char *why, size_t nwhy) {
      }
      // the DSP's loader reads the skel from the folders in ADSP_LIBRARY_PATH (FastRPC's apps_std), which front_android.c sets at the start (no setenv beside other threads)
      const char *alp = getenv("ADSP_LIBRARY_PATH");
@@ -3593,18 +3600,20 @@ index 4b644d38ca42..26591738e72d 100644
      for (int i = 0; i < NPU_NLOAD; i++) {
          snprintf(p, sizeof p, "%s/%s", dir, k_npu_files[i].name);
 diff --git a/dm/android/npu_rt.h b/dm/android/npu_rt.h
-index 1671ec405f0f..70d597b4bbec 100644
+index c258851..92a2bf6 100644
 --- a/dm/android/npu_rt.h
 +++ b/dm/android/npu_rt.h
-@@ -16,3 +16,5 @@ npu_sess *npu_rt_make(const char *dir, const char *key, const uint32_t *w, size_
+@@ -16,5 +16,7 @@ npu_sess *npu_rt_make(const char *dir, const char *key, const uint32_t *w, size_
  // One run: in, the in-part's luma frame (fp16, ih x iw), into out (the result frame, oh x ow). 1 when it ran
  int npu_rt_run(npu_sess *s, const void *in, void *out, char *why, size_t nwhy);
  void npu_rt_free(npu_sess *s);
 +// The NPU's DSP runs, so a session can be made (an AYN handheld's is off until the NPU switch starts it): 1 yes, 0 no
 +int npu_rt_device(void);
+ // The check of this phone's NPU (npu_check.h), once the runtime is loaded: 1 every result right, 0 not (detail: the numbers, either way), -1 it could not be made (why). About two seconds
+ int npu_rt_check(const char *dir, char *detail, size_t nd, char *why, size_t nwhy);
 diff --git a/dm/android/shaders/gmem_probe_bc.comp b/dm/android/shaders/gmem_probe_bc.comp
 new file mode 100644
-index 000000000000..5f1cc8aa6ba3
+index 0000000..5f1cc8a
 --- /dev/null
 +++ b/dm/android/shaders/gmem_probe_bc.comp
 @@ -0,0 +1,10 @@
@@ -3620,7 +3629,7 @@ index 000000000000..5f1cc8aa6ba3
 +void main() { U p = U(io.a); io.got = p.v + atomicAdd(p.n, 1u); p.v = io.got; }
 diff --git a/dm/android/spv_bcptr.h b/dm/android/spv_bcptr.h
 new file mode 100644
-index 000000000000..b80b7ca88004
+index 0000000..b80b7ca
 --- /dev/null
 +++ b/dm/android/spv_bcptr.h
 @@ -0,0 +1,56 @@
@@ -3682,7 +3691,7 @@ index 000000000000..b80b7ca88004
 +}
 diff --git a/dm/android/spv_gmbase.h b/dm/android/spv_gmbase.h
 new file mode 100644
-index 000000000000..df66b516e660
+index 0000000..df66b51
 --- /dev/null
 +++ b/dm/android/spv_gmbase.h
 @@ -0,0 +1,423 @@
@@ -4110,7 +4119,7 @@ index 000000000000..df66b516e660
 +    #undef GB_R
 +}
 diff --git a/dm/android/spv_gmcache.h b/dm/android/spv_gmcache.h
-index 7feafcf6452f..d6ce2befeed0 100644
+index 7feafcf..d6ce2be 100644
 --- a/dm/android/spv_gmcache.h
 +++ b/dm/android/spv_gmcache.h
 @@ -35,6 +35,10 @@ static int spv_gmcache_c(const uint32_t *w, const uint32_t *def, const uint32_t
@@ -4125,7 +4134,7 @@ index 7feafcf6452f..d6ce2befeed0 100644
              if (x[4] < bound && (fl[x[4]] & 1) && cv[x[4]] < 8) return (int)cv[x[4]];
              if (x[3] < bound && (fl[x[3]] & 1) && cv[x[3]] < 8) return (int)cv[x[3]];
 diff --git a/dm/android/spv_gmpage.h b/dm/android/spv_gmpage.h
-index 73823ea4d12f..a4f83ee4f812 100644
+index 73823ea..a4f83ee 100644
 --- a/dm/android/spv_gmpage.h
 +++ b/dm/android/spv_gmpage.h
 @@ -5,7 +5,9 @@
@@ -4218,7 +4227,7 @@ index 73823ea4d12f..a4f83ee4f812 100644
              o[k++] = 4u << 16 | 250; o[k++] = ok; o[k++] = f->sm; o[k++] = f->sr;
              o[k++] = 2u << 16 | 248; o[k++] = f->sr; }
 diff --git a/dm/android/spv_shlds.h b/dm/android/spv_shlds.h
-index a719f7267e00..5202f41818d6 100644
+index a719f72..5202f41 100644
 --- a/dm/android/spv_shlds.h
 +++ b/dm/android/spv_shlds.h
 @@ -6,10 +6,17 @@
@@ -4322,7 +4331,7 @@ index a719f7267e00..5202f41818d6 100644
      if (!done) return 0;
 diff --git a/dm/android/spv_taboff.h b/dm/android/spv_taboff.h
 new file mode 100644
-index 000000000000..3e5f82db324c
+index 0000000..3e5f82d
 --- /dev/null
 +++ b/dm/android/spv_taboff.h
 @@ -0,0 +1,82 @@
@@ -4409,7 +4418,7 @@ index 000000000000..3e5f82db324c
 +    return o;
 +}
 diff --git a/dm/android/tools/vkc/build.sh b/dm/android/tools/vkc/build.sh
-index 43900f42d9a5..fe3e29c8fb5d 100644
+index 43900f4..fe3e29c 100644
 --- a/dm/android/tools/vkc/build.sh
 +++ b/dm/android/tools/vkc/build.sh
 @@ -4,5 +4,5 @@ set -e
@@ -4420,7 +4429,7 @@ index 43900f42d9a5..fe3e29c8fb5d 100644
 +"$cc" -O2 -Wall -o "$here/vkc" "$here/vkc.c" -ldl   # the driver through dlopen: libvulkan.so, or -i a driver library
  echo "built $here/vkc"
 diff --git a/dm/android/tools/vkc/vkc.c b/dm/android/tools/vkc/vkc.c
-index 0563b2443163..04942e70aa3d 100644
+index 0563b24..04942e7 100644
 --- a/dm/android/tools/vkc/vkc.c
 +++ b/dm/android/tools/vkc/vkc.c
 @@ -9,7 +9,14 @@
@@ -4632,7 +4641,7 @@ index 0563b2443163..04942e70aa3d 100644
      if (jobs < 1) jobs = 1;
      setvbuf(stdout, NULL, _IOLBF, 0);
 diff --git a/dm/android/vk_driver.c b/dm/android/vk_driver.c
-index 6b924d6dd938..8ebe1632d1a9 100644
+index 6b924d6..8ebe163 100644
 --- a/dm/android/vk_driver.c
 +++ b/dm/android/vk_driver.c
 @@ -434,7 +434,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fp_create_module(VkDevice d, const VkShade
@@ -4654,7 +4663,7 @@ index 6b924d6dd938..8ebe1632d1a9 100644
      // the creates above are in place from vk_driver_instance on; what wraps them later calls down to them (gfx_vk_pstats.inc scr_create_cp on Qualcomm's driver)
      int k = atomic_load(&g_pc_nrep);
 diff --git a/dm/games/0400486024DEC000/android_defaults.txt b/dm/games/0400486024DEC000/android_defaults.txt
-index b2c9fbd52274..f024539c6ce2 100644
+index 049952e..5f32d59 100644
 --- a/dm/games/0400486024DEC000/android_defaults.txt
 +++ b/dm/games/0400486024DEC000/android_defaults.txt
 @@ -6,12 +6,14 @@
@@ -4678,7 +4687,7 @@ index b2c9fbd52274..f024539c6ce2 100644
  # DM_VK_UPSCALER_SQUARE=1: the game's upscaler network (agl's NDSR, one of four compute shaders by the dynamic resolution, square-root colour from a335c1db6270c355 in,
  # its 1440x810 scene to 1920x1080 out) is replaced by a bilinear scale and a signed square (gfx_vk_upsq.inc). The network itself draws right since its input is written
  # (#193) and its warp operations fit 64-lane subgroups (#189), but on the OnePlus Pad 3's Adreno 830 it is 21 of a frame's 45 ms of GPU work, and replacing it takes
-@@ -101,8 +103,32 @@ DM_RENDER_SIZES=1707x960:1.18519,1440x810:1.0,1280x720:0.88889,960x540:0.66667
+@@ -106,8 +108,32 @@ DM_RENDER_SIZES=1707x960:1.18519,1440x810:1.0,1280x720:0.88889,960x540:0.66667
  DM_RENDER_LEVELS=810,768,720,672,630,576,540,480
  DM_OUTPUT_HEIGHT=1080
  DM_ANTIALIAS=game
@@ -4715,7 +4724,7 @@ index b2c9fbd52274..f024539c6ce2 100644
 +DM_PAD_ABXY@ayn.kalama.odin2=position
 +DM_PAD_ABXY@ayn.kalama.thor=label
 diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
-index 6486bc620cd0..5c5310cb549e 100644
+index e45e7d6..064c0f2 100644
 --- a/dm/gfx/nvn/hle_nvn.c
 +++ b/dm/gfx/nvn/hle_nvn.c
 @@ -907,7 +907,9 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData
@@ -4730,7 +4739,7 @@ index 6486bc620cd0..5c5310cb549e 100644
  }
  
 diff --git a/dm/host/hle_fs.c b/dm/host/hle_fs.c
-index 9a06b4bd14b6..268a961aebde 100644
+index 9a06b4b..268a961 100644
 --- a/dm/host/hle_fs.c
 +++ b/dm/host/hle_fs.c
 @@ -666,6 +666,27 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
@@ -4772,7 +4781,7 @@ index 9a06b4bd14b6..268a961aebde 100644
          char cs[320] = ""; static int caller_on = -1; if (caller_on < 0) caller_on = getenv("DM_FSLOG_CALLER") != NULL;   // DM_FSLOG_CALLER=1: a column with the game's call chain
          if (caller_on) { void *pc = __builtin_return_address(0); uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0); size_t o = 0;
 diff --git a/dm/tools/tests/test_android_cli.py b/dm/tools/tests/test_android_cli.py
-index febb85826202..2fb31d69544b 100644
+index febb858..2fb31d6 100644
 --- a/dm/tools/tests/test_android_cli.py
 +++ b/dm/tools/tests/test_android_cli.py
 @@ -158,17 +158,18 @@ class Launcher(Base):   # the launcher's settings, and the host's settings files
@@ -4806,7 +4815,7 @@ index febb85826202..2fb31d69544b 100644
  
 diff --git a/dm/tools/tests/test_gm_merge_rule.py b/dm/tools/tests/test_gm_merge_rule.py
 new file mode 100644
-index 000000000000..a8149b98e6e9
+index 0000000..a8149b9
 --- /dev/null
 +++ b/dm/tools/tests/test_gm_merge_rule.py
 @@ -0,0 +1,64 @@
@@ -4875,7 +4884,7 @@ index 000000000000..a8149b98e6e9
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/dm/tools/tests/test_mem_press.py b/dm/tools/tests/test_mem_press.py
-index 8d70d2181cee..a39480d1b9c8 100644
+index 8d70d21..a39480d 100644
 --- a/dm/tools/tests/test_mem_press.py
 +++ b/dm/tools/tests/test_mem_press.py
 @@ -18,6 +18,61 @@ MEMINFO = ('MemTotal:       16212532 kB\nMemFree:          372092 kB\nMemAvailab
@@ -4994,7 +5003,7 @@ index 8d70d2181cee..a39480d1b9c8 100644
          self.assertEqual(self.lib.age(LOW, 600, 150, 60), 150)
 diff --git a/dm/tools/tests/test_spv_bcptr.py b/dm/tools/tests/test_spv_bcptr.py
 new file mode 100644
-index 000000000000..b5e025bed1b1
+index 0000000..b5e025b
 --- /dev/null
 +++ b/dm/tools/tests/test_spv_bcptr.py
 @@ -0,0 +1,143 @@
@@ -5143,7 +5152,7 @@ index 000000000000..b5e025bed1b1
 +    unittest.main()
 diff --git a/dm/tools/tests/test_spv_gmbase.py b/dm/tools/tests/test_spv_gmbase.py
 new file mode 100644
-index 000000000000..ef8ac0464a0f
+index 0000000..ef8ac04
 --- /dev/null
 +++ b/dm/tools/tests/test_spv_gmbase.py
 @@ -0,0 +1,310 @@
@@ -5458,7 +5467,7 @@ index 000000000000..ef8ac0464a0f
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/dm/tools/tests/test_spv_gmcache.py b/dm/tools/tests/test_spv_gmcache.py
-index cbfd4da4bb32..a1481a8a45e5 100644
+index cbfd4da..a1481a8 100644
 --- a/dm/tools/tests/test_spv_gmcache.py
 +++ b/dm/tools/tests/test_spv_gmcache.py
 @@ -18,11 +18,14 @@ FORM, ROOM, MANY = 1, 2, 3   # spv_gmcache.h's reasons
@@ -5561,7 +5570,7 @@ index cbfd4da4bb32..a1481a8a45e5 100644
          data = self.asm(helper().replace('"main" %lid', '"main" %lid %o %tab %lastw'), 'cs14', 'vulkan1.1spv1.4')
          o = self.check(data, 'cs14', 'vulkan1.1spv1.4')
 diff --git a/dm/tools/tests/test_spv_gmpage.py b/dm/tools/tests/test_spv_gmpage.py
-index f5b957d32c9e..e3c4249fe4d2 100644
+index f5b957d..e3c4249 100644
 --- a/dm/tools/tests/test_spv_gmpage.py
 +++ b/dm/tools/tests/test_spv_gmpage.py
 @@ -87,7 +87,12 @@ class SpvGmPage(unittest.TestCase):
@@ -5589,7 +5598,7 @@ index f5b957d32c9e..e3c4249fe4d2 100644
          self.check(self.asm(helper().replace('"main" %lid', '"main" %lid %o %tab %lastw'), 'cs14', 'vulkan1.1spv1.4'), 'cs14', 'vulkan1.1spv1.4')
  
 diff --git a/dm/tools/tests/test_spv_shlds.py b/dm/tools/tests/test_spv_shlds.py
-index c14b15483859..a8995cf1f23c 100644
+index c14b154..a8995cf 100644
 --- a/dm/tools/tests/test_spv_shlds.py
 +++ b/dm/tools/tests/test_spv_shlds.py
 @@ -242,7 +242,9 @@ class SpvShlds(unittest.TestCase):
@@ -5615,7 +5624,7 @@ index c14b15483859..a8995cf1f23c 100644
          n = len(data := self.asm(COMPUTE, 'w')) // 4; w = (ctypes.c_uint32 * n).from_buffer_copy(data)
 diff --git a/dm/tools/tests/test_spv_taboff.py b/dm/tools/tests/test_spv_taboff.py
 new file mode 100644
-index 000000000000..3530b2d500c9
+index 0000000..3530b2d
 --- /dev/null
 +++ b/dm/tools/tests/test_spv_taboff.py
 @@ -0,0 +1,223 @@

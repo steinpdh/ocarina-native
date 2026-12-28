@@ -35,6 +35,7 @@
 #include "spv_limits.h"
 #include "spv_layer.h"   // layer and viewport output made ordinary outputs on a GPU that has none (gfx_vk_draw.inc spv_fit_layer)
 #include "spv_bilin.h"   // bilinear filtering made by a fragment shader, for formats the GPU can't filter linearly (gfx_vk_bilin.inc)
+#include "pool_ids.h"   // the texture IDs registered for each storage and description (gfx_vk_pool.inc pool_take_made)
 #include "spv_vsinit.h"   // vertex shader outputs start as (0,0,0,1), as on the hardware (gfx_vk_draw.inc spv_fit_vsinit)
 #include "spv_inarr.h"   // attribute arrays: every location they cover (gfx_vk_draw.inc spv_io), and split into an input per location (spv_fit_inarr)
 #include "spv_dropin.h"   // a fragment shader's inputs no earlier stage writes read as (0,0,0,1), as on the hardware
@@ -53,11 +54,15 @@
 #include "spv_pack.h"   // the translated shaders as one file, <DM_SPV_DIR>.pack (gfx_vk_draw.inc spv_file)
 #include "spv_e5.h"   // E5B9G9R9 storage images through R32_UINT views, RGB9E5 packed by the shader (vt_storage_up, gfx_vk_draw.inc cpipe_e5)
 #include "ds_texels.h"   // depth / stencil readbacks rebuilt in NVN's layouts (mtl_read_texels, copy_t2b)
+#include "tile_wb.h"   // what the GPU drew into a block-linear texture, written into its storage (gfx_vk_draw.inc tw_note)
 #include "rb16.h"   // NVN's RGB-order 16-bit formats held in Vulkan's order, converted where they cross guest memory (vt_create's rbx)
 #include "spv_narrow.h"   // each subgroup of a GPU narrower than 32 lanes a warp of its own (gfx_vk_draw.inc spv_fit_narrow)
 #include "spv_wg32.h"   // a task / mesh kernel's warp as its whole workgroup on such a GPU (gfx_vk_draw.inc spv_fit_wg32)
 #include "spv_xor.h"   // Maxwell's butterfly shuffle as ShuffleXor, on the drivers whose Shuffle by the lane ^ a mask is wrong (gfx_vk_draw.inc spv_fit_xor)
 #include "spv_shx.h"   // every shuffle as ShuffleXor, on Qualcomm's V@07xx drivers whose compiler crashes on the shuffle (gfx_vk_draw.inc spv_fit_shx)
+#include "spv_bcall.h"
+#include "spv_btree.h"   // every shuffle of the kernels the profile names (DM_SPV_BTREE) as a broadcast of each lane and selects, on the same drivers
+#include "spv_bcast.h"   // a compute module's shuffles from a fixed lane of their warp as two broadcasts, on Qualcomm's 512.800 before .72 (gfx_vk_draw.inc spv_fit_bcast)
 #include "spv_shlds.h"   // a compute module's shuffles through workgroup memory, on Turnip (each a loop) and Qualcomm's driver (wrong lanes) (gfx_vk_draw.inc spv_fit_shlds)
 #include "spv_tgspill.h"   // compute shared memory past the GPU's limit from a storage buffer (gfx_vk_draw.inc spv_fit_tgs)
 #include "spv_noptr.h"   // raw global memory through a descriptor array, for drivers that refuse OpConvertUToPtr (gfx_vk_gmem_noptr.inc)
@@ -115,7 +120,19 @@ static __thread int t_bk_sub;   // this thread holds g_bk for a submission (mtl_
 
 // ---------------- The device ----------------
 static int g_driver_id;   // VkPhysicalDeviceDriverProperties driverID, 0 when not known (the start record, vk_start.c)
+static char g_driver_label[96];   // the running driver for the overlay: its vendor, a line feed and its version (vk_driver_label)
 static int g_qcom_driver;   // Qualcomm's own Vulkan driver, not another on an Adreno such as Turnip (VkPhysicalDeviceDriverProperties driverID; vk_init)
+// g_driver_label from what the driver says of itself: Qualcomm's version is driverVersion's three parts (512.800.72), Mesa's the word after "Mesa " (26.3.2, 27.0.0-devel)
+static void driver_label_set(const VkPhysicalDeviceProperties *pr, VkDriverId id, const char *name, const char *info) {
+    uint32_t v = pr->driverVersion; char who[40] = "", ver[40] = "";
+    const char *w = id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY || (!id && pr->vendorID == 0x5143 && v & 0x80000000u) ? "Qualcomm" : id == VK_DRIVER_ID_MESA_TURNIP ? "Turnip" :
+                    id == VK_DRIVER_ID_MESA_RADV ? "RADV" : id == VK_DRIVER_ID_ARM_PROPRIETARY ? "Arm" : id == VK_DRIVER_ID_SAMSUNG_PROPRIETARY ? "Samsung" : NULL;
+    if (w) snprintf(who, sizeof who, "%s", w); else snprintf(who, sizeof who, "%.*s", (int)strcspn(name, " "), name);
+    const char *m = strstr(info, "Mesa "); if (m) { m += 5; snprintf(ver, sizeof ver, "%.*s", (int)strcspn(m, " "), m); }
+    if (!ver[0]) snprintf(ver, sizeof ver, "%u.%u.%u", v >> 22, v >> 12 & 0x3ff, v & 0xfff);
+    snprintf(g_driver_label, sizeof g_driver_label, "%s\n%s", who[0] ? who : "GPU driver", ver);
+}
+const char *vk_driver_label(void) { return g_driver_label[0] ? g_driver_label : NULL; }
 static uint32_t g_sg_stages = VK_SHADER_STAGE_ALL;   // the stages that run subgroup operations (subgroupSupportedStages; spv_limits.h); all when not known
 static int g_layer_out = 1;   // vertex shaders may write the layer and viewport index: VK_EXT_shader_viewport_index_layer or Vulkan 1.2 (spv_layer.h)
 static int g_vs_layers;   // a vertex shader's layer reaches only layers below this (Arm's Mali driver: 8; gfx_vk_draw.inc vs_layer_groups), 0: all of them
@@ -132,12 +149,15 @@ static int g_vin_dyn; static PFN_vkCmdSetVertexInputEXT g_set_vin;
 static int g_mesh; static PFN_vkCmdDrawMeshTasksEXT g_draw_mesh; static uint32_t g_mesh_max[2];
 static int memu_on(void);   // gfx_vk_meshemu.inc: their draws in compute form without it
 static int g_fmt_list;   // VK_KHR_image_format_list enabled (vt_create)
-static void pb_dump(void);   // gfx_vk_draw.inc: the pipelines being built, for a crash dump
-static void pb_mark(void);   // gfx_vk_draw.inc: the crash guards' records of the build that crashed, before the dump
+static void maps_dump(void);   // gfx_vk_maps.inc: the pipelines being built and the process's memory mappings, for a crash dump
+static void maps_mark(void);   // gfx_vk_maps.inc: the crash guards' records of the build that crashed, before the dump
 static int g_stencil_export;   // VK_EXT_shader_stencil_export enabled: a fragment shader writes the stencil test's value (gfx_vk_dscopy.inc)
 static int g_nonuni, g_null_desc;   // for the texture pool by ID (gfx_vk_pool.inc): VK_EXT_descriptor_indexing's non-uniform sampled image indexing; VK_EXT_robustness2's null descriptors
 static int g_pool_texn;   // the IDs of the game's texture pools in the host table (mtl_set_tex_pool_n, hle_nvn.c): the pool set's image count (gfx_vk_pool.inc)
 static vkb_ctx g_vk; static pthread_mutex_t g_vk_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_vk_made; static int g_vk_ok;   // vkb; vkb_fallback makes it again
+// The unlocked frame rate's evenness rule (dm/gfx/nvn/ul_uneven.h) by default: on Qualcomm's drivers after 512.800. They take about a millisecond a frame less, which leaves
+// several of Ocarina of Time's places on the edge of 60 fps, a quarter of their pictures late; with 512.800.72 the same places hold an even 40
+int dm_fps_uneven_on(void) { uint32_t v = g_vk.props.driverVersion; return g_qcom_driver && (v >> 22) == 512 && (v >> 12 & 0x3ff) > 800; }
 #include "gfx_vk_floor.inc"   // DM_VK_GPU_FLOOR: a GPU clock floor through KGSL (the launcher's Keep the GPU clock up, off by default)
 #include "gfx_vk_rec.inc"   // the vkCmd* calls below go through its wrappers (DM_VK_RECORDER)
 // Query resets (the chunks' query pools, "Query resets" below). DM_VK_QRESET_USED=0 (env.txt): every pool is reset whole in the command buffer at every chunk begin, as before
@@ -280,7 +300,9 @@ static int vk_try(char *why, size_t nwhy) {
       if (has_ext(de, nd, "VK_KHR_driver_properties") || VK_API_VERSION_MINOR(g_vk.props.apiVersion) >= 2 || VK_API_VERSION_MAJOR(g_vk.props.apiVersion) > 1) {
           VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
           VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp}; vkGetPhysicalDeviceProperties2(g_vk.pd, &p2); id = dp.driverID;
-          LOG("[vk] driver ID %d: %s, %s", (int)id, dp.driverName, dp.driverInfo); }
+          LOG("[vk] driver ID %d: %s, %s", (int)id, dp.driverName, dp.driverInfo);
+          driver_label_set(&g_vk.props, id, dp.driverName, dp.driverInfo); }
+      else driver_label_set(&g_vk.props, 0, "", "");
       g_driver_id = (int)id;
       { void vk_state_dump_register(void); vk_state_dump_register(); }   // DM_CTL "dump" and the watchdog's dumps get the replay's side
       g_qcom_driver = id ? id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY : g_vk.props.vendorID == 0x5143 && (g_vk.props.driverVersion & 0x80000000u); }
@@ -436,8 +458,8 @@ static int vk_try(char *why, size_t nwhy) {
     LOG("[vk] query resets: %s", g_qreset ? "on the host, the queries each chunk used, once read (VK_EXT_host_query_reset)" : qr_used() ? "in the command buffer, the queries the chunk used last time"
                                                                                                                                      : "in the command buffer, every pool at every chunk begin (DM_VK_QRESET_USED=0)");
     LOG("[vk] descriptor sets bound at once: %u, subgroup operations in stages %#x (%#x of them), %u lanes", g_vk.props.limits.maxBoundDescriptorSets, g_sg_stages, g_sg_ops, g_sg_size);
-    { void crash_set_gfx_hook(void (*)(void)); crash_set_gfx_hook(pb_dump); }   // a crash dump lists the pipelines being built (gfx_vk_draw.inc)
-    { void crash_set_mark_hook(void (*)(void)); crash_set_mark_hook(pb_mark); }   // and a crash in a build is recorded first, for the next start (pk_guard.h)
+    { void crash_set_gfx_hook(void (*)(void)); crash_set_gfx_hook(maps_dump); }   // a crash dump lists the pipelines being built (gfx_vk_draw.inc pb_dump) and the memory mappings by kind (gfx_vk_maps.inc)
+    { void crash_set_mark_hook(void (*)(void)); crash_set_mark_hook(maps_mark); }   // and a crash in a build is recorded first, for the next start (pk_guard.h), unless the mappings were used up
     LOG("[vk] %s (Vulkan %u.%u.%u): BC %s, ASTC %s", g_vk.props.deviceName, VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
         VK_API_VERSION_PATCH(g_vk.props.apiVersion), g_vk.has_bc ? "native" : "decoded on the CPU", g_vk.has_astc ? "native" : "missing");
     vk_start_device(g_vk.props.deviceName, g_driver_id);
@@ -522,6 +544,7 @@ typedef struct { int st; size_t off, row_bytes, rows, src_pitch, dst_pitch; uint
                  // barrier (wb_live.h); wlok: a copy later draws may write in place (a plain draw's or a dispatch's copy of a storage buffer, an og copy, one wl_gpu_copy made), until
                  // another kind of draw (a mesh draw, a capture) reads it
                  int og, gsnap, wlok; wl_st wl;
+                 twb_rec *tw;   // the drawn levels of a block-linear texture (tile_wb.h): they land by twb_land over dst's row_bytes, the whole storage; malloc'd
                  uint64_t ipst;   // DM_VK_SB_INPLACE_CHECK: an in-place write's dirty stamp at its bind, its pages protected then (gfx_vk_gmem_inplace.inc gm_ip_done)
                  } wb_t;
 typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize n, used; } arena_blk;
@@ -542,6 +565,7 @@ typedef struct chunk {
     VkQueryPool tq; int ntq; uint64_t t_end;   // timestamps of the game's counter reports (kind 4 posts); the GPU time the chunk ended (g_tsq)   // hold: a later chunk reads this one's arena on the GPU (gfx_vk_draw.inc fwd_find): kept busy (held) until that one completes   // ndraw: draws and dispatches recorded (early submission: mtl_exec)   // ts: GPU timestamps written at its start and end (g_tsq)
     uint64_t gf; int gtag;   // gtag: its GPU time counts toward frame gf's (g_fgpu, mtl_gpu_ms)
     stg_t *stg; int nstg, capstg; wb_t *wb; int nwb, capwb, nfwd, nipw; post_op *post; int npost, cappost; dead_t *dead; int ndead, capdead; cop_t *cop; int ncop, capcop;
+    struct { VkImage img; twb_rec r; } *tw; int ntw, ctw;   // the block-linear textures its passes drew, copied out at its end (gfx_vk_draw.inc tw_note, tw_record)
     stg_t *sb; int nsb, csb;   // the staging pool blocks it took while recorded, the last one being cut (stg_take); back to the free list in chunk_done
     arena_blk *ar; int nar, car, ar_cur, ar_last;   // gfx_vk_draw.inc
     stg_t rb;   // its arena write-backs' GPU copies, read by the completion thread (gfx_vk_readback.inc): kept and grown, used the bytes copied in its last recording
@@ -991,6 +1015,7 @@ static void gpu_slow(chunk *c, VkResult fr, uint64_t ns, int cut) {
         k += run; }
 }
 static void rb_record(chunk *c), rb_invalidate(chunk *c);   // gfx_vk_readback.inc
+static void tw_record(void);   // gfx_vk_draw.inc
 static void wbf_build(chunk *c), wbf_union(void);   // (below, beside chunk_hits)
 // Submit the current chunk (an empty one too: its fence then follows the earlier ones); nvn_fence: the NVN fence it completes. → its sequence number, 0 if none
 static __attribute__((noinline)) uint64_t chunk_submit(uint64_t nvn_fence) {   // (not inlined: its return address names the cut in the timeline)
@@ -999,6 +1024,7 @@ static __attribute__((noinline)) uint64_t chunk_submit(uint64_t nvn_fence) {   /
     C->t_commit = tl_now(); C->why = g_tl_commit ? 0 : (uintptr_t)__builtin_return_address(0);
     if (g_drawing) RED_ONCE(3, "a chunk was closed while a draw was being made: that draw's resources went with it");
     rp_end();
+    if (C->ntw) tw_record();   // what its passes drew into block-linear textures, into their storage (tile_wb.h)
     int rec = C->open;   // a chunk whose command buffer was never begun is submitted with none: the fence alone
     int deferred = rec_on();   // the recorder ends the command buffer and submits it after the calls queued before (rec_submit): the replay goes on recording meanwhile
     if (rec && (C->gm_st || C->ip_wr)) {   // raw stores or storage buffers written in place wrote guest memory itself (gfx_vk_gmem.inc): made visible to the host, which reads it once the fence is signalled
@@ -1401,6 +1427,15 @@ static void ofw_apply(const wb_t *w, const uint8_t *s) {
     dm_guest_write_prepare(w->dst + 4 * i0, 4 * (i1 - i0 + 1));
     atomic_fetch_add(&g_ofw_words, ofw_land(w->ofw, w->ofk, c, (volatile uint32_t *)(void *)w->dst, i0, i1)); atomic_fetch_add(&g_ofw_landed, 1);
 }
+// Drawn block-linear textures written back (tile_wb.h), counted for the periodic line (ev_stat): landed and their bytes, left because the game wrote the storage since, the
+// completion thread's time and the longest; passes into a target drawn every frame and into a texture uploaded from its storage, neither written back
+static _Atomic uint64_t g_tw_n, g_tw_bytes, g_tw_left, g_tw_ns, g_tw_max; static uint64_t g_tw_steady, g_tw_pkg;
+static void tw_land(const wb_t *w, uint8_t *s) {
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC); int r = twb_land(w->tw, s); uint64_t dt = clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0;
+    atomic_fetch_add(r ? &g_tw_n : &g_tw_left, 1); if (r) atomic_fetch_add(&g_tw_bytes, w->row_bytes);
+    atomic_fetch_add(&g_tw_ns, dt); if (dt > atomic_load(&g_tw_max)) atomic_store(&g_tw_max, dt);
+    free(w->tw);
+}
 static void post_apply(const post_op *o);   // with the submission code below
 static void gm_ip_done(const chunk *c, int i);   // gfx_vk_gmem_inplace.inc
 static void gm_chunk_done(chunk *c);   // gfx_vk_gmem.inc
@@ -1421,6 +1456,7 @@ static void chunk_done(chunk *c) {
         if (w->inpl) { gm_ip_done(c, i); continue; }   // the GPU wrote guest memory itself: its pages count as written (and are writable) from now on (gfx_vk_gmem_inplace.inc)
         const uint8_t *s = w->rb ? c->rb.p + (w->rb - 1) : (w->st >= SP_ST ? c->sb[w->st - SP_ST].p : w->st >= 0 ? c->stg[w->st].p : c->ar[-1 - w->st].p) + w->off;
         if (w->st < 0) { an++; ab += w->rows ? w->src_pitch * (w->rows - 1) + w->row_bytes : 0; ar += w->rb != 0; }
+        if (w->tw) { tw_land(w, (uint8_t *)(uintptr_t)s); continue; }
         if (w->rbx) rb16_rows((uint8_t *)(uintptr_t)s, w->row_bytes, w->rows, w->src_pitch, w->rbx);   // the GPU's copy, in Vulkan's order, into the guest's (before the snapshot compare)
         if (w->ofw && !w->og) { ofw_apply(w, s); continue; }   // (no snapshot to give back)
         if (w->lin && wb_revert_on()) rv_check(w, s);   // before it lands: guest memory still holds what the CPU wrote during the pass
@@ -1845,8 +1881,9 @@ typedef struct {
     int pkg; uint64_t stamp, seen; const void *span; uint8_t *edge[2]; uint32_t edge_n[2];
     unsigned long long rt_last; unsigned rt_runs, rt_beats;   // the last present (+1) that drew into it as a pass's target, in how many presents in a row up to it, its beats (apipe_rule.h apr_note)
     int refs, shared, mutable_, fixed_fmt; uint64_t used;   // mutable_: views in another format of the same texel size (a texture view's format); fixed_fmt: only its format and its sRGB twin (vt_create)   // texture objects (serials) resolving to it; in the sharing table; g_fence at its last lookup
-    uint64_t mem_bytes, last_present, last_w; uint8_t gpu_w, filled, pool_read, evict;   // eviction (gfx_vk_evict.inc): its memory's size, the presents of its last lookup and its last write by the GPU, written by the GPU since it was made, filled from its storage, read through the texture pool by ID, chosen
+    uint64_t mem_bytes, last_present, last_w, born; uint8_t gpu_w, filled, pool_read, evict;   // eviction (gfx_vk_evict.inc): its memory's size, the presents of its last lookup, its last write by the GPU and its making (a shared one), written by the GPU since it was made, filled from its storage, read through the texture pool by ID, chosen
     uint8_t taken;   // an uncompressed 2D texture taken from its storage at its first use (storage_first_use): the GPU's first write into it makes it a GPU texture (vt_get_w)
+    unsigned long long tw_last; unsigned tw_run;   // the last present (+1) a pass drew into it over storage it is written back to, and how many in a row (tile_wb.h twb_steady)
     gs_rec gs;   // the GPU's last write into it that a CPU write may follow (gpu_store.h; ws_note)
     uint32_t mem_type;   // v->mem's memory type (gfx_vk_spare.inc: a freed image's memory kept as a spare)
     uint64_t mem_off; struct ih_blk *mem_blk;   // where in v->mem the image is bound, and the heap block that is (NULL: memory of its own; gfx_vk_iheap.inc)
@@ -2309,7 +2346,12 @@ static share_key share_of(const tex_t *t) { share_key k; memset(&k, 0, sizeof k)
 static int desc_same(const nvn_texdesc *a, const nvn_texdesc *b) { nvn_texdesc x = *a, y = *b; x.flags &= ~NVN_TEXTURE_FLAGS_IMAGE; y.flags &= ~NVN_TEXTURE_FLAGS_IMAGE; return !memcmp(&x, &y, sizeof x); }
 static void vt_unref(vtex *v) { if (--v->refs <= 0 && !v->shared) vt_destroy(v); }
 static void vt_ref(uint64_t serial, vtex *v) { nvn_hm_put(&g_tex, &serial, v); v->refs++; }
-static uint64_t g_share_taken;
+static uint64_t g_share_taken, g_share_made;   // shared images a new one took over; shared images made (gfx_vk_evict.inc: the game moving its targets)
+// The shared images made since the texture pool's set last looked, as pool_ids.h keys: the IDs registered for them before they were made take a view of them at its next look
+// (gfx_vk_pool.inc pool_take_made). Under g_bk; the newest PMADE_N are kept (a load makes more between two looks)
+enum { PMADE_N = 1024 };
+static uint64_t g_pmade[PMADE_N]; static uint32_t g_npmade; static int g_pmade_on;
+static void pool_image_made(const share_key *k) { if (g_pmade_on) g_pmade[g_npmade++ % PMADE_N] = pool_ids_key(k, sizeof *k); }
 // The images a new shared texture took over, held for one views_drop_many at the next present (vt_destroy_flush, mtl_present) instead of one each. views_drop walks
 // every view, framebuffer and texture pool ID once per call, and Ocarina of Time's transient render targets move within their pool every frame: in Castle Town's
 // market on the Ayn Odin 3 about 300 new images a second, nearly every one taking over an older one, and those walks one at a time were 3.7 % of the replay
@@ -2398,7 +2440,7 @@ static int gpu_wrote_over_(const tex_t *t, share_key *why, const vtex **wv) {
 // hole (RGBA8) and detail (BC) maps into a CPU_CACHED pool before it makes the textures over them, so they were GPU images of zeros: the riverbed was never drawn, and the water pass
 // tinted the far depth it saw through it a flat pale teal. An uncompressed 2D texture can't be told from a render target by its flags (NVN has none), so it is taken only over storage no
 // image the GPU wrote lies on, unless the CPU wrote that storage since the GPU did (gpu_wrote_over, gpu_store.h). → 0: not taken; 1: taken; 2: taken, uncompressed 2D (g_bk held)
-static uint64_t g_first_use_taken;
+static uint64_t g_first_use_taken; static int g_fu_w;   // g_fu_w: the lookup is for a GPU write (vt_get_w), for DM_VK_FIRST_USE_LOG
 static int storage_first_use(const tex_t *t) {
     static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_STORAGE_FIRST_USE"); on = !e || atoi(e) != 0; }
     int unc, ok = on && tex_storage_ok(t, &unc), any = ok && mem_any(t->mem, t->L.size); share_key why; const vtex *wv = NULL; memset(&why, 0, sizeof why);
@@ -2410,7 +2452,7 @@ static int storage_first_use(const tex_t *t) {
                 LOG("[vk] first use ser=%llu %ux%ux%u format %#x off %#llx+%#llx: not taken, a GPU-written image over its storage: %ux%ux%u format %#x off %#llx+%#llx (last drawn at present %lld, 0: never)",
                     (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, (unsigned long long)t->off, (unsigned long long)t->L.size,
                     why.d.width, why.d.height, why.d.depth, why.d.format, (unsigned long long)why.off, (unsigned long long)kl.size, wv ? (long long)wv->rt_last : -1LL); }
-            else LOG("[vk] first use ser=%llu %ux%ux%u format %#x off %#llx+%#llx: %s", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format,
+            else LOG("[vk] first use (%s, present %llu) ser=%llu %ux%ux%u format %#x off %#llx+%#llx: %s", g_fu_w ? "for a GPU write" : "for a read", (unsigned long long)atomic_load(&g_presents), (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format,
                      (unsigned long long)t->off, (unsigned long long)t->L.size, !ok ? "not storage-backed" : !any ? "not taken, its storage all zero" : "taken from its storage");
         }
     }
@@ -2470,7 +2512,7 @@ static vtex *vt_get_(const tex_t *ct, int rows) {
         if (v->sparse) g_sp_ns += clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0;
         if (v->sparse) { static uint64_t n; if (n++ < 4) LOG("[vk] texture in a sparse pool: ser=%llu %ux%ux%u format %#x, uploaded through its page table, again when a mapping or a page behind it changes (%llu so far)",
                                                              (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, (unsigned long long)n); } }
-    else if (t->pool) { v->filled = (uint8_t)tex_init_fill(v, t); share_take_over(&k); nvn_hm_put(&g_share, &k, v); v->shared = 1; }
+    else if (t->pool) { v->filled = (uint8_t)tex_init_fill(v, t); share_take_over(&k); nvn_hm_put(&g_share, &k, v); v->shared = 1; v->born = atomic_load(&g_presents); g_share_made++; pool_image_made(&k); }
     vt_ref(t->serial, v);
     return v;
 }
@@ -2481,7 +2523,7 @@ static vtex *vt_get_s(const tex_t *ct, int rows) { vtex *v = vt_get_(ct, rows); 
 // A texture taken from its storage at its first use (storage_first_use) that the GPU then writes holds what the GPU drew, not what the storage holds: it becomes a GPU texture, so a CPU write
 // beside it no longer uploads the storage over the drawing (nvn_mtl.m cpu_unc_drop)
 static vtex *vt_get_w(const tex_t *ct) {
-    vtex *v = vt_get(ct);
+    g_fu_w = 1; vtex *v = vt_get(ct); g_fu_w = 0;
     if (v && v->taken) { v->taken = 0; v->pkg = 0; nvn_hm_del(&g_cpuw, &ct->serial); }
     if (v) { v->gpu_w = 1; v->last_w = v->last_present; ws_note(v, ct); }
     return v;
@@ -2523,8 +2565,8 @@ void mtl_tex_release(tex_t *t) {
 void mtl_tex_cpu_written(const tex_t *t) { BK_LOCK(); if (!nvn_hm_get(&g_cpuw, &t->serial)) nvn_hm_put(&g_cpuw, &t->serial, (void *)1); BK_UNLOCK(); }
 int mtl_tex_gpu_owned(uint64_t serial) { BK_LOCK(); vtex *v = nvn_hm_get(&g_tex, &serial); int r = v && !v->pkg; BK_UNLOCK(); return r; }
 // nvn_ft_poll (tex_dirty_upload, hle_nvn.c): the CPU rewrote a registered texture's pages after its first use. As nvn_mtl.m's rule (nxnative PR #1558): a texture whose
-// storage can be where its content comes from is uploaded from it, unless it is an uncompressed 2D one the GPU has drawn into, whose content lives in its Vulkan image (this
-// replay writes no block-linear target back to its storage): that one stays the GPU's until the CPU rewrites it again. The rest: the GPU's if it is a GPU-only image, else
+// storage can be where its content comes from is uploaded from it, unless it is an uncompressed 2D one the GPU has drawn into, whose content lives in its Vulkan image (its
+// storage holds it too once tile_wb.h wrote it back, a host write the poll sees): that one stays the GPU's until the CPU rewrites it again. The rest: the GPU's if it is a GPU-only image, else
 // uploaded. Ocarina of Time rewrites its terrain tiles' height (R32F), blend and hole (RGBA8) maps as tile slots are reused; the nxnative merge (b547f1e2) moved the poll
 // to this question, which the replay did not answer yet, so a host with tex_dirty_upload did not link
 static int mtl_tex_cpu_rewritten_(const tex_t *t);
@@ -2830,6 +2872,7 @@ static void clear_tex(const p_clear_tex *ct) {
 static int png_texels(const char *path, VkFormat f, int bpp, const uint8_t *p, uint32_t w, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, int flip);   // below (the pass dump's PNGs)
 #include "gfx_vk_posrows.inc"   // the vertex shaders whose position reads its constant buffer rows at run time (vk_pos_rows)
 #include "gfx_vk_draw.inc"
+#include "gfx_vk_maps.inc"   // the process's memory mappings at a crash (issue #12)
 #include "gfx_vk_pheavy.inc"   // pipelines that hold scratch blocks, kept only while draws use them (DM_VK_PIPE_HEAVY)
 #include "gfx_vk_mesh.inc"
 #include "gfx_vk_meshemu.inc"   // the same draws in compute form, on a GPU without VK_EXT_mesh_shader

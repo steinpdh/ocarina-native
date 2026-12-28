@@ -70,6 +70,7 @@ public class Launcher extends Activity {
     // A setting: an environment variable the host reads, one row of the settings screen
     static final class Setting {
         final String key, kind, section, label, note; String[] values, labels; float lo, hi, step; String def; String on = "1";   // on: the value a toggle writes when on
+        boolean own;   // the launcher's own: not the host's, so not in launcher.txt
         String alias;   // an earlier variable for the same thing (DM_RENDER_SCALE beside the 3D resolution's DM_RENDER_ROWS): env.txt naming it fixes the row too, and Play leaves the key out so the host takes env.txt's
         Setting(String key, String kind, String section, String label, String note) { this.key = key; this.kind = kind; this.section = section; this.label = label; this.note = note; }
     }
@@ -112,10 +113,36 @@ public class Launcher extends Activity {
         if (note != null) toast(note);
         showGames();
         opened(getIntent());
+        if (b == null) skip(getIntent());
+    }
+
+    // ---- Start with the game (the setting SKIP_LAUNCHER): a tap on the app's icon goes to the game at once. It is Play with nothing pressed, so whatever Play would ask or
+    // say first (a first start's shaders, the game's file gone, the NPU's offer) is still asked, on this screen; the launcher leaves only as the game starts (start, resume),
+    // so a game that is closed goes back to the home screen. This screen is still reached from the in-game menu's Launcher, from the icon's Settings shortcut (held icon), and
+    // by itself after a start that ended within SKIP_OK_MS, as a setting that keeps the game from starting could not be taken back otherwise
+    static final String SKIP = "SKIP_LAUNCHER"; static final long SKIP_OK_MS = 60000;
+    static File skipNote(android.content.Context c) { return new File(c.getFilesDir(), "skip.started"); }   // there from a start with the setting on until the game ran that long or was closed
+    boolean skipOn() { return game != null && "1".equals(chosen.get(SKIP)); }
+    void skip(Intent i) { if (skips(i)) { Log.i(TAG, "launcher: skipped, the game starts at once"); play(); } }
+    boolean skips(Intent i) {
+        if (!skipOn() || i == null || !Intent.ACTION_MAIN.equals(i.getAction()) || !i.hasCategory(Intent.CATEGORY_LAUNCHER) || i.hasExtra("game")) return false;
+        saves.incoming(); if (saves.asking()) return false;   // a save the computer sent is asked about first, or an import still runs
+        if (runningGame() != null) return true;
+        if (skipNote(this).delete()) { toast("The game ended soon after its last start, so the launcher stays open this time"); return false; }
+        return true;
+    }
+    void shortcut() {   // the icon's Settings shortcut, while the launcher is skipped
+        android.content.pm.ShortcutManager m = getSystemService(android.content.pm.ShortcutManager.class); if (m == null) return;
+        try {
+            if (!skipOn()) { m.removeAllDynamicShortcuts(); return; }
+            Intent i = new Intent(Intent.ACTION_VIEW).setClass(this, Launcher.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            m.setDynamicShortcuts(java.util.Collections.singletonList(new android.content.pm.ShortcutInfo.Builder(this, "settings").setShortLabel("Settings").setLongLabel("Launcher and settings")
+                .setIcon(android.graphics.drawable.Icon.createWithResource(this, getApplicationInfo().icon)).setIntent(i).build()));
+        } catch (RuntimeException e) { Log.w(TAG, "launcher: no shortcut: " + e); }   // (a locked user, or too many calls at once)
     }
 
     // The desktop app's Play (scripts/nxnative_android.py: am start ... --es game <title ID> [--ez play true]): that game's settings, or the game itself
-    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); opened(i); saves.incoming(); }   // the computer's am start when the launcher is in front already
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); menuChoices(); opened(i); saves.incoming(); skip(i); }   // the computer's am start when the launcher is in front already
     // --ez show_when_locked true (a test run over adb, as peanuts-native's control commands): the launcher and the game it starts show over the lock
     // screen and turn the screen on, so a run needs nobody at the device. Only that extra asks for it: a player's own start keeps the lock screen in front
     boolean onLock;
@@ -129,7 +156,7 @@ public class Launcher extends Activity {
         toast("The game " + id + " is not on this phone, or this app has no host for it");
     }
 
-    @Override protected void onResume() { super.onResume(); saves.incoming(); }   // a save the computer sent (LauncherSaves.incoming)
+    @Override protected void onResume() { super.onResume(); menuChoices(); saves.incoming(); }   // a save the computer sent (LauncherSaves.incoming)
     @Override public void onBackPressed() { super.onBackPressed(); }   // the game's screen is the first: Back leaves the app (there is no games list behind it)
     @Override protected void onActivityResult(int req, int res, Intent data) {
         if (!saves.result(req, res, data) && !driver.result(req, res, data) && !prepare.result(req, res, data)) super.onActivityResult(req, res, data); }
@@ -257,9 +284,11 @@ public class Launcher extends Activity {
         settings.clear(); chosen.clear();
         define(g.nacp);
         mergePanel(g);
-        for (Setting s : settings) chosen.put(s.key, LauncherDriver.kept(s, nearest(s, prefs.getString(s.key, s.def))));
+        choices();
+        shortcut();
         screen(build(g));
     }
+    void choices() { for (Setting s : settings) chosen.put(s.key, LauncherDriver.kept(s, nearest(s, prefs.getString(s.key, s.def)))); }
 
     // What the game's in-game menu chose last (GameMenu.java, written by front_android.c panel_write into the game folder's panel.txt) becomes this screen's choice, and the
     // file goes: from here on the screen's choice is the one the next start takes (Play writes launcher.txt). Only keys this screen has are taken
@@ -279,6 +308,9 @@ public class Launcher extends Activity {
         for (Setting s : settings) if (p.containsKey(s.key)) { e.putString(s.key, p.get(s.key)); Log.i(TAG, "in-game menu's " + s.key + "=" + p.get(s.key) + " taken into the settings"); }
         e.apply(); if (!f.delete()) Log.w(TAG, "panel.txt not removed");
     }
+    // The same for a launcher that stayed under the game: closing the game (the menu's Close game, a swipe out of Recents) brings its screen back as it was before the game:
+    // it showed the choices from before the menu's, and one changed there had no effect, as the next start reads panel.txt over launcher.txt
+    void menuChoices() { if (game == null || list == null || !new File(game.dir, "panel.txt").isFile()) return; mergePanel(game); choices(); fill(); }
 
     // The Game language row's languages: the control data's SupportedLanguageFlag; a game without control data (a Switch 2 .nup carries none) has them in the
     // profile's DM_LANGUAGES instead, the codes it takes from nn::oe::GetDesiredLanguage. Without either there is no row and the game gets defaults.txt's DM_LANG
@@ -343,9 +375,12 @@ public class Launcher extends Activity {
         if (defaults.containsKey("DM_VK_UPSCALER")) {   // a game whose upscaler network the host can replace (its android_defaults.txt carries the key; gfx_vk_upsq.inc)
             s = new Setting("DM_VK_UPSCALER", "choice", "Game", "Upscaler",
                 "The game's own: its network, as on the Switch 2 (about 6 ms of GPU time a frame on an Adreno 830). Bicubic: a plain scale, faster, a little softer. Snapdragon GSR and AMD FSR 1: "
-                + "edge-aware scales with sharpening, faster than the network. Back in the game slides in a menu to switch between them as it runs.");
-            s.values = new String[] {"game", "bicubic", "sgsr", "fsr"}; s.labels = new String[] {"Game's own", "Bicubic", "Snapdragon GSR", "AMD FSR 1"};
+                + "edge-aware scales with sharpening, faster than the network. ScaleForce: crisp edges with no sharpening; Original + FXAA below smooths their steps. Back in the game slides in a menu to switch between them as it runs.");
+            s.values = new String[] {"game", "bicubic", "sgsr", "fsr", "scaleforce"}; s.labels = new String[] {"Game's own", "Bicubic", "Snapdragon GSR", "AMD FSR 1", "ScaleForce"};
             s.def = defaults.get("DM_VK_UPSCALER"); settings.add(s);
+            s = new Setting("DM_VK_UPSCALER_GAME_SHARP", "range", "Game", "Game's sharpening",
+                "The sharpening at the end of the game's own upscaler: 100% as the game made it, 0% off, for a softer picture without bright rims around edges. It has no effect with the other upscalers. Also in the in-game menu.");
+            s.lo = 0; s.hi = 1; s.step = 0.1f; s.def = "1.00"; settings.add(s);   // gfx_vk_upsq.inc up_sharp
             s = new Setting("DM_ANTIALIAS", "choice", "Game", "Anti-aliasing",
                 "Original: the game's own. Original + FXAA: FXAA after the upscaler as well, before the HUD, for smoother edges; also in the in-game menu (Back in the game).");
             s.values = new String[] {"game", "fxaa"}; s.labels = new String[] {"Original", "Original + FXAA"}; s.def = "game"; settings.add(s);   // gfx_vk_upsq.inc aa_mode
@@ -388,9 +423,12 @@ public class Launcher extends Activity {
                 "The game sets the GPU's clock range and the CPU's clock caps as it runs: the least clock that holds its frame rate, and a higher frame rate where the phone is cool enough for it. Whenever the game is not in front, the phone's own clocks come back. While on, it takes the place of Keep the GPU clock up.");
             s.def = "0"; settings.add(s);
         }
+        s = new Setting(SKIP, "toggle", "Game", "Start with the game",
+            "Opening the app starts the game at once, with the settings as they are here. Back to this screen: Launcher in the in-game menu (Back in the game), or hold the app's icon and tap Settings.");
+        s.own = true; s.def = "0"; settings.add(s);
         s = new Setting("DM_PAD_ABXY", "choice", "Controls", "Controller face buttons",
-            "By label for a controller that already gives its buttons Nintendo's letters (a Retroid in its Retro layout); by position for an Xbox-style controller.");
-        s.values = new String[] {"position", "label"}; s.labels = new String[] {"By position", "By label"}; s.def = "position"; settings.add(s);   // front_android.c face_button
+            "By label for a controller that already gives its buttons Nintendo's letters (a Retroid in its Retro layout); by position for an Xbox-style controller. Custom: each button on its own, for example just X and Y swapped.");
+        s.values = new String[] {"position", "label", "custom"}; s.labels = new String[] {"By position", "By label", "Custom"}; s.def = "position"; settings.add(s);   // front_android.c face_button; Custom keeps its map in the custom one's place (at, faceRows)
         s = new Setting("DM_RUMBLE", "toggle", "Controls", "Game rumble", null); s.def = "1"; settings.add(s);
         s = new Setting("DM_RUMBLE_GAIN", "range", "Controls", "Rumble strength", null); s.lo = 0; s.hi = 3; s.step = 0.1f; s.def = "1.0"; settings.add(s);
         // the touch controls' size and how far in from the sides they sit (Gamepad.java padScale, insetPx, raisePx): not offered while the app is for handhelds with
@@ -474,15 +512,39 @@ public class Launcher extends Activity {
                 section = s.section; TextView h = caps(section); h.setPadding(0, list.getChildCount() == 0 ? px(4) : px(18), 0, px(6)); list.addView(h);
             }
             list.addView(row(s));
+            if (s.key.equals("DM_PAD_ABXY") && fixedBy(s) == null && GameMenu.isMap(chosen.get(s.key))) faceRows(s);
         }
         if (drv && !drvDone) list.addView(driver.rows(game, !LauncherDriver.SECTION.equals(section)));   // the GPU driver's packages: add, state, remove (LauncherDriver.java)
         if (npu.forGame(game, defaults)) list.addView(npu.rows(game, !"NPU".equals(section)));   // the NPU runtime: download, state, remove (LauncherNpu.java)
         TextView reset = text("Reset to tested defaults", 13, TEXT2, 500); reset.setGravity(Gravity.CENTER_VERTICAL);
-        reset.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { prefs.edit().clear().apply(); for (Setting s : settings) chosen.put(s.key, s.def); fill(); } });
+        reset.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { prefs.edit().clear().apply(); for (Setting s : settings) chosen.put(s.key, s.def); fill(); shortcut(); } });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, px(44)); lp.topMargin = px(12);
         list.addView(reset, lp);
         list.addView(saves.rows(game));
         list.addView(remove.rows(game));
+    }
+
+    static int at(Setting s, String v) { return s.key.equals("DM_PAD_ABXY") && GameMenu.isMap(v) ? 2 : Math.max(indexOf(s.values, v), 0); }   // the choice a value is: a map of the face buttons is Custom
+    // Custom's rows under Controller face buttons: what each of the controller's buttons does in the game (GameMenu.abxySwap gives the button that did it the other's)
+    void faceRows(final Setting s) {
+        for (int i = 0; i < 4; i++) { final int k = i;
+            Setting b = new Setting("", "choice", s.section, "Controller's " + GameMenu.FACES.charAt(i), null); b.values = b.labels = GameMenu.FACES.split("");
+            LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL); r.setMinimumHeight(px(42)); r.setPadding(px(16), 0, 0, 0);
+            r.addView(text(b.label, 13, TEXT2, 400), new LinearLayout.LayoutParams(0, -2, 1));
+            r.addView(segments(b.labels, GameMenu.FACES.indexOf(chosen.get(s.key).charAt(i)), new GameMenu.Pick() { public boolean pick(int to) {
+                set(s, GameMenu.abxySwap(chosen.get(s.key), k, GameMenu.FACES.charAt(to))); fill(); return true; } }));
+            list.addView(r);
+        }
+    }
+    LinearLayout segments(String[] labels, int at, final GameMenu.Pick pick) {   // a segmented control: every choice in sight
+        final LinearLayout seg = new LinearLayout(this); seg.setPadding(px(3), px(3), px(3), px(3)); seg.setBackground(round(INK, 18, 0x0FFFFFFF));
+        for (int i = 0; i < labels.length; i++) {
+            final int k = i; TextView b = text(labels[i], 12, i == at ? TEXT : TEXT2, 500); b.setGravity(Gravity.CENTER); b.setPadding(px(14), 0, px(14), 0);
+            if (i == at) b.setBackground(round(SEG, 15, 0));
+            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { pick.pick(k); } });
+            seg.addView(b, new LinearLayout.LayoutParams(-2, px(30)));
+        }
+        return seg;
     }
 
     View row(final Setting s) {
@@ -498,15 +560,9 @@ public class Launcher extends Activity {
         // a segmented control: every choice in sight, while their labels are short (30 characters in all; longer ones, as the shadow sizes' labels once (41) or two driver
         // packages' names, left the note a column a few words wide)
         if (s.kind.equals("choice") && s.values.length <= 3 && chars <= 30) {
-            final LinearLayout seg = new LinearLayout(this); seg.setPadding(px(3), px(3), px(3), px(3)); seg.setBackground(round(INK, 18, 0x0FFFFFFF));
-            int at = Math.max(indexOf(s.values, cur), 0);
-            for (int i = 0; i < s.values.length; i++) {
-                final int k = i; TextView b = text(s.labels[i], 12, i == at ? TEXT : TEXT2, 500); b.setGravity(Gravity.CENTER); b.setPadding(px(14), 0, px(14), 0);
-                if (i == at) b.setBackground(round(SEG, 15, 0));
-                b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { set(s, s.values[k]); fill(); } });
-                seg.addView(b, new LinearLayout.LayoutParams(-2, px(30)));
-            }
-            ctl = seg;
+            ctl = segments(s.labels, at(s, cur), new GameMenu.Pick() { public boolean pick(int k) {
+                String was = chosen.get(s.key);   // Custom starts from the buttons as they are
+                set(s, !"custom".equals(s.values[k]) ? s.values[k] : GameMenu.abxyMap(GameMenu.abxy(was))); fill(); return true; } });
         } else if (s.kind.equals("choice")) {   // a longer list: the value, and a sheet to pick from
             int at = Math.max(indexOf(s.values, cur), 0);
             TextView v = text(s.labels[at], 13, TEXT2, 500); v.setGravity(Gravity.CENTER_VERTICAL); v.setPadding(px(12), 0, 0, 0);
@@ -521,7 +577,7 @@ public class Launcher extends Activity {
             int[][] st = {{android.R.attr.state_checked}, {}};
             sw.setThumbTintList(new android.content.res.ColorStateList(st, new int[] {INK, TEXT2}));
             sw.setTrackTintList(new android.content.res.ColorStateList(st, new int[] {CREAM, SEG})); sw.setTrackTintMode(android.graphics.PorterDuff.Mode.SRC);
-            sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() { public void onCheckedChanged(android.widget.CompoundButton v, boolean on) { set(s, on ? s.on : "0"); } });
+            sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() { public void onCheckedChanged(android.widget.CompoundButton v, boolean on) { set(s, on ? s.on : "0"); if (on && s.key.equals("DM_VK_NPU")) npu.checkAgain(); if (s.own) shortcut(); } });
             ctl = sw;
         } else {
             LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL);
@@ -553,7 +609,7 @@ public class Launcher extends Activity {
         final Game g = game;
         if (saves.busy) { toast("Wait for the save to finish copying, then press Play"); return; }
         StringBuilder sb = new StringBuilder("# written by the settings screen (Launcher.java); env.txt wins over these\n");
-        for (Setting s : settings) if (fixedBy(s) == null) sb.append(s.key).append('=').append(chosen.get(s.key)).append('\n');
+        for (Setting s : settings) if (fixedBy(s) == null && !s.own) sb.append(s.key).append('=').append(chosen.get(s.key)).append('\n');
         for (Setting s : settings) if (s.key.equals("DM_FPS_CAP")) sb.append("DM_FPS_UNLOCK=1\n");   // the frame rate's choices all run on the unlocked frame step (hle_nvn.c ul_fixed_hold)
         try (FileOutputStream o = new FileOutputStream(new File(g.dir, "launcher.txt"))) { o.write(sb.toString().getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { Log.w(TAG, "launcher.txt: " + e); }
         final String running = runningGame();
@@ -611,8 +667,10 @@ public class Launcher extends Activity {
         catch (IOException e) { Log.w(TAG, "launcher.started.txt: " + e); }
         Intent i = new Intent(this, GameActivity.class); i.putExtra("game", id); i.putExtra("selftest", selftest);
         if (onLock) i.putExtra("show_when_locked", true);
-        startActivity(i); overridePendingTransition(0, 0);
+        if (skipOn() && !selftest) try { writeText(skipNote(this), "started\n"); } catch (IOException e) { Log.w(TAG, "skip.started: " + e); }
+        startActivity(i); overridePendingTransition(0, 0); leave();
     }
+    void leave() { if (skipOn() && !onLock) { finish(); overridePendingTransition(0, 0); } }   // the launcher is skipped: nothing of it stays under the game
     // Play on the game that runs: the choices it can take as it runs reach it as it comes to the front (LiveSettings.java). Those it reads only at its start (the shadow
     // resolution, the language, the GPU driver, the rumble: every key not in LiveSettings.LIVE) and that changed since (launcher.started.txt, start) need a restart:
     // the player chooses between restarting it and going back without them, which the next Play asks again
@@ -637,7 +695,7 @@ public class Launcher extends Activity {
     }
     void resume() {
         Intent i = new Intent(this, GameActivity.class); i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-        startActivity(i); overridePendingTransition(0, 0);
+        startActivity(i); overridePendingTransition(0, 0); leave();
     }
     ActivityManager.RunningAppProcessInfo gameProcess() {
         ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE); if (am == null) return null;

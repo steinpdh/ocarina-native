@@ -37,7 +37,10 @@ static int npu_mode(void) {
 // DM_VK_NPU=gpu (a test), or no NPU device (LauncherNpu.npuOn). Turned on after the start, the next dispatch reads the weights back and the NPU thread makes the graph,
 // as at a start (npu_run_npu, weights not read); its buffers are made mapped, as the NPU's are (npu_bufs), when they are first made under it. Turned off, what was made stays for
 // the next time; a run in flight completes, and its chunk's wait was recorded with it
+enum { NCK_NONE, NCK_PASS, NCK_FAIL };
+static _Atomic int g_npu_ck;   // the check of this phone's NPU (npu_checked): not looked at, passed, not passed (the NPU off for the session, the menu without its switch)
 int vk_npu_live(int v) {
+    if (atomic_load(&g_npu_ck) == NCK_FAIL) return -1;
     if (!getenv("DM_VK_NPU") || access("/dev/fastrpc-cdsp", F_OK)) return -1;
     int m = npu_mode(); if (m == NPU_GPU) return -1;
     int want = v > 0 ? NPU_NPU : NPU_OFF;
@@ -259,6 +262,59 @@ enum { NPU_DHIST = 32 }; static const double NPU_LEAD_MS = 2.0;
 static double g_npu_dh[NPU_DHIST]; static unsigned g_npu_dw, g_npu_dn; static uint64_t g_npu_naps, g_npu_late;   // the thread's
 static int npu_nap_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_NPU_NAP"); v = !(e && *e == '0'); if (!v) LOG("[vk] DM_VK_NPU_NAP=0: the NPU thread polls the in-part's event from the job on, as before"); } return v; }
 static char g_npu_dir[600], g_npu_ext[600];
+static int npu_paths(void) {   // the runtime's folder, and the one a tester's copies are taken from
+    const char *dm_android_int_dir(void), *dm_android_ext_dir(void); const char *in = dm_android_int_dir(), *ex = dm_android_ext_dir();
+    if (!in || !*in) { LOG("[RED] [npu] no app folder: the upscaler network runs whole"); return 0; }
+    snprintf(g_npu_dir, sizeof g_npu_dir, "%s/npu", in); snprintf(g_npu_ext, sizeof g_npu_ext, "%s/npu", ex && *ex ? ex : in);
+    return 1;
+}
+// ---- The check of this phone's NPU before anything of the game's runs on it (npu_check.h): once, its verdict kept beside the runtime. The start does it before the game
+// (vk_npu_check_first, front_android.c prep_thread); the NPU switched on in the in-game menu without one, the NPU thread before the first graph (the network whole
+// meanwhile). On a thread of its own, given NPU_CK_WAIT_S: one that does not answer is not passed. Not passed: the network runs whole for the session, and at later
+// starts, until the player turns the launcher's NPU toggle off and on, which has it checked again. DM_VK_NPU_VERIFY=0 (env.txt): used unchecked, as before
+#include "npu_check.h"
+#include <sys/system_properties.h>
+enum { NPU_CK_WAIT_S = 20 };
+static pthread_mutex_t g_npu_ck_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_npu_ck_cv = PTHREAD_COND_INITIALIZER; static int g_npu_ck_got;   // the check's thread: 0 at work, else its result + 2
+static char g_npu_ck_detail[500], g_npu_ck_why[300];
+static int npu_verify_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_NPU_VERIFY"); v = !(e && *e == '0'); if (!v) LOG("[npu] DM_VK_NPU_VERIFY=0: this phone's NPU is used unchecked, as before"); } return v; }
+static void npu_ck_files(char *path, size_t n, char *sys, size_t ns) {
+    char fp[PROP_VALUE_MAX] = ""; __system_property_get("ro.build.fingerprint", fp); snprintf(path, n, "%s/check.txt", g_npu_dir); snprintf(sys, ns, "%s, QNN 2.53.0", fp); }
+static void *npu_ck_thread(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "dm_npu_check"); static char d[500], w[300];   // (its own: one given up on may still write)
+    int r = npu_rt_check(g_npu_dir, d, sizeof d, w, sizeof w);
+    pthread_mutex_lock(&g_npu_ck_mu); snprintf(g_npu_ck_detail, sizeof g_npu_ck_detail, "%s", d); snprintf(g_npu_ck_why, sizeof g_npu_ck_why, "%s", w); g_npu_ck_got = r + 2; pthread_cond_signal(&g_npu_ck_cv); pthread_mutex_unlock(&g_npu_ck_mu);
+    return NULL;
+}
+static int npu_checked(void) {   // 1: the NPU may be used. 0: not, and off for the session. Called by one thread at a time (the start's, then the NPU thread)
+    int st = atomic_load(&g_npu_ck); if (st >= NCK_PASS) return st == NCK_PASS;
+    if (!npu_verify_on()) { atomic_store(&g_npu_ck, NCK_PASS); return 1; }
+    char path[700], sys[200], why[400]; int tries = 0; npu_ck_files(path, sizeof path, sys, sizeof sys);
+    int v = npu_ck_read(path, sys, &tries);
+    if (v == NPU_CK_NONE && tries >= 2) { v = NPU_CK_FAIL; npu_ck_write(path, "fail", tries, sys, "the app ended in the check, twice"); LOG("[RED] [npu] the NPU's check: the app ended in it twice: not passed"); }
+    if (v == NPU_CK_NONE) {
+        if (!npu_rt_load(g_npu_dir, g_npu_ext, why, sizeof why)) { LOG("[RED] [npu] the NPU's runtime: %s: not checked, and the upscaler network runs whole on the GPU", why); return 0; }   // (nothing kept: the next start tries again)
+        npu_ck_write(path, "started", tries + 1, sys, "");
+        pthread_t th; int r = -1; g_npu_ck_got = 0;
+        if (!pthread_create(&th, NULL, npu_ck_thread, NULL)) {
+            pthread_detach(th); struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += NPU_CK_WAIT_S;
+            pthread_mutex_lock(&g_npu_ck_mu); while (!g_npu_ck_got && pthread_cond_timedwait(&g_npu_ck_cv, &g_npu_ck_mu, &t) != ETIMEDOUT) { }
+            if (g_npu_ck_got) r = g_npu_ck_got - 2; else { r = 0; snprintf(g_npu_ck_detail, sizeof g_npu_ck_detail, "no answer in %d s", NPU_CK_WAIT_S); LOG("[RED] [npu] the NPU's check: NOT PASSED: no answer in %d s", NPU_CK_WAIT_S); }
+            pthread_mutex_unlock(&g_npu_ck_mu);
+        }
+        if (r < 0) { unlink(path); LOG("[RED] [npu] the NPU's check could not be made (%s): the upscaler network runs whole on the GPU", g_npu_ck_why); }   // (nothing kept: the next start tries again)
+        else if (!npu_ck_write(path, r ? "pass" : "fail", tries + 1, sys, g_npu_ck_detail)) LOG("[RED] [npu] the NPU's check: its result could not be kept (%s: %s): checked again at the next start", path, strerror(errno));
+        v = r > 0 ? NPU_CK_PASS : NPU_CK_FAIL;
+    } else LOG("%s[npu] the NPU's check: %s at an earlier start (%s)", v == NPU_CK_PASS ? "" : "[RED] ", v == NPU_CK_PASS ? "passed" : "NOT PASSED: the upscaler network runs whole on the GPU", path);
+    if (v != NPU_CK_PASS) atomic_store(&g_npu_m, NPU_OFF);
+    atomic_store(&g_npu_ck, v == NPU_CK_PASS ? NCK_PASS : NCK_FAIL);
+    return v == NPU_CK_PASS;
+}
+// Before the game (front_android.c prep_thread), where the upscaler is to run on the NPU
+void vk_npu_check_first(void) {
+    const char *u = getenv("DM_VK_UPSCALER"); if (npu_mode() != NPU_NPU || (u && *u && strcmp(u, "game")) || access("/dev/fastrpc-cdsp", R_OK | W_OK) || !npu_paths()) return;   // (no device: the network's first dispatch says so)
+    npu_checked();
+}
 // The selftest: <ext>/npu/npu_<key>_dump.bin and _res.bin (a frame DM_VK_NPU=gpu DM_VK_NPU_SAVE wrote, pushed back) run through the session once its graph is made: the
 // NPU's result against the GPU's for the NPU's rows (its blocks' out_x halves a row), and 20 runs timed. The files are in either layout: the frame layout's (as the
 // buffers are now) or the earlier tiles one after another (fa3033d05c0a41d6's: 1408 words each, 34 x 72 halves of luma, results in rows of 88 halves; the tile's pitches
@@ -322,6 +378,7 @@ static void *npu_thread(void *arg) {
             }
             npu_sess *ss = NULL; double t0 = npu_ms();
             if (!npu_rt_load(g_npu_dir, g_npu_ext, why, sizeof why)) LOG("[RED] [npu] the NPU's runtime: %s: upscaler network %s runs whole on the GPU", why, e->key);
+            else if (!npu_checked()) { }   // (said there; the NPU is off for the session)
             else if (!(ss = npu_rt_make(g_npu_dir, e->key, e->w, 4096, &e->sh, e->in_step * j.rows + e->in_extra, e->in_x * j.gx + e->in_x_extra, e->out_step * j.rows, e->out_x * j.gx, why, sizeof why)))
                 LOG("[RED] [npu] upscaler network %s, %ux%u groups: %s: it runs whole on the GPU at that size", e->key, j.gx, j.rows, why);
             if (!ss) { atomic_store(&j.z->st, -1); dm_render_rows_busy(-1); continue; }
@@ -393,9 +450,7 @@ static void *npu_watch(void *arg) {   // see NPU_STUCK_MS
 }
 static int npu_npu_init(void) {   // the slots' events and the thread, once
     static int st; if (st) return st > 0; st = -1;
-    const char *dm_android_int_dir(void), *dm_android_ext_dir(void); const char *in = dm_android_int_dir(), *ex = dm_android_ext_dir();
-    if (!in || !*in) { LOG("[RED] [npu] no app folder: the upscaler network runs whole"); return 0; }
-    snprintf(g_npu_dir, sizeof g_npu_dir, "%s/npu", in); snprintf(g_npu_ext, sizeof g_npu_ext, "%s/npu", ex && *ex ? ex : in);
+    if (!npu_paths()) return 0;
     VkEventCreateInfo ec = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
     for (int i = 0; i < NPU_RING; i++)
         if (vkCreateEvent(g_vk.dev, &ec, NULL, &g_npu_slot[i].a) != VK_SUCCESS || vkCreateEvent(g_vk.dev, &ec, NULL, &g_npu_slot[i].b) != VK_SUCCESS) {

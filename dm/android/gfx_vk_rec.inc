@@ -32,10 +32,22 @@ static void *rq_thread(void *arg);
 static void hint_note(void);   // gfx_vk.c: the recorder is in the frame's performance hint session, with the threads it records for
 static void gpu_fault_log(VkResult r);   // gfx_vk.c: what VK_EXT_device_fault says of a lost device, once
 static VkResult submit_or_fence(VkCommandBuffer cb, VkFence f, const char *who, uint64_t *ts);   // gfx_vk.c: a submission whose fence reaches the queue even when its work is refused
+// DM_VK_REC_LATE=1 (env.txt; off by default): the recorder makes a chunk's calls once the replay has queued all of them, up to its submission, instead of as they come. For
+// filming the screen with one of Qualcomm's drivers after 512.800. With 512.891.17 on the Adreno 830, a picture now and then has a bright band of garbage over the 3D picture's
+// first rows, but only while another program's work interrupts the game's on the GPU, as a screen recording's does (32 of about 1,800 pictures at 106 interruptions a
+// second in Ocarina of Time's Hyrule Field; none of about 3,900 without the recording; 2026-12-24). Late it is rare (2 of about 7,700 filmed). Not the default: unlocked, 23 %
+// of the pictures then stood on the screen for another time than the rest, against 11 %. What in the driver minds is open
+static int rec_late(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_VK_REC_LATE"); v = e && *e == '1'; if (v) LOG("[vk] DM_VK_REC_LATE=1: the recorder makes a chunk's calls once all of them are queued"); }
+    return v;
+}
+static _Atomic uint64_t g_rq_lim;   // with it: the recorder goes this far (a count as g_rq_w's)
+static uint64_t rq_end(void) { return rec_late() ? atomic_load(&g_rq_lim) : atomic_load(&g_rq_w); }
 static int rec_on(void) {
     static int v = -1;
     if (v < 0) { const char *e = getenv("DM_VK_RECORDER"); v = e && *e == '1';
-        if (v) { g_rq = malloc(RQ_SIZE); pthread_t t; if (!g_rq || pthread_create(&t, NULL, rq_thread, NULL)) { free(g_rq); g_rq = NULL; v = 0; LOG("[RED] [vk] DM_VK_RECORDER=1: the recorder thread could not start"); }
+        if (v) { rec_late(); g_rq = malloc(RQ_SIZE); pthread_t t; if (!g_rq || pthread_create(&t, NULL, rq_thread, NULL)) { free(g_rq); g_rq = NULL; v = 0; LOG("[RED] [vk] DM_VK_RECORDER=1: the recorder thread could not start"); }
                  else { pthread_detach(t); LOG("[vk] DM_VK_RECORDER=1: the vkCmd* calls are made on a recorder thread"); } } }
     return v;
 }
@@ -53,6 +65,7 @@ static void rq_wake_c(void) { if (atomic_load(&g_rq_csleep)) { g_rq_wakes++; if 
 static int rq_spin(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_REC_SPIN"); v = e && *e ? atoi(e) : 16; if (v < 0) v = 0; if (e && *e) LOG("[vk] DM_VK_REC_SPIN=%d: the recorder yields that many times before it sleeps", v); } return v; }
 static void rq_wait_until(uint64_t r_at_least) {   // the replay: until the recorder has made the records up to that count
     if (atomic_load(&g_rq_r) >= r_at_least) return;
+    if (rec_late() && atomic_load(&g_rq_lim) < atomic_load(&g_rq_w)) { atomic_store(&g_rq_lim, atomic_load(&g_rq_w)); rq_wake_c(); }   // all that is queued, whole chunk or not
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     for (int i = 0; i < 200 && atomic_load(&g_rq_r) < r_at_least; i++) sched_yield();   // the recorder is usually a few records behind
     if (atomic_load(&g_rq_r) < r_at_least) {
@@ -78,6 +91,7 @@ enum { RQ_BATCH = 64u << 10 };
 static void rq_push(const uint8_t *rec) {
     const rq_hdr *h = (const rq_hdr *)(const void *)rec; g_rq_records++;
     uint64_t w = atomic_load(&g_rq_w) + h->n; atomic_store(&g_rq_w, w);
+    if (rec_late()) { if (h->fn == R_SUBMIT || h->fn == R_ENDCB || w - atomic_load(&g_rq_r) >= RQ_SIZE / 2) { atomic_store(&g_rq_lim, w); rq_wake_c(); } return; }   // (half the ring full: no waiting for the submission)
     if (h->fn == R_SUBMIT || h->fn == R_ENDCB || w - atomic_load(&g_rq_r) >= RQ_BATCH) rq_wake_c();
 }
 #define RQ_ARR(dst, p, cnt) do { if (cnt) memcpy(dst, p, (size_t)(cnt) * sizeof *(p)); dst += (size_t)(cnt) * sizeof *(p); } while (0)   // an array into the record, dst advanced
@@ -471,10 +485,10 @@ static void *rq_thread(void *arg) {
     void nvn_stage_thread(void); nvn_stage_thread();   // its CPU time a frame is a cost term of the unlocked pacer (hle_nvn.c ul_tick)
     for (;;) {
         uint64_t r = atomic_load(&g_rq_r);
-        if (r == atomic_load(&g_rq_w)) {   // nothing queued: wait for a record (the replay wakes it after each one, when it sleeps)
-            int spun = 0, ns = rq_spin(); while (spun++ < ns && r == atomic_load(&g_rq_w)) sched_yield();   // briefly: the replay wakes it for a batch or a submission
-            if (r == atomic_load(&g_rq_w)) { pthread_mutex_lock(&g_rq_mu); atomic_store(&g_rq_csleep, 1); atomic_fetch_add_explicit(&g_rq_sleeps, 1, memory_order_relaxed);
-                while (r == atomic_load(&g_rq_w)) pthread_cond_wait(&g_rq_cdata, &g_rq_mu);
+        if (r == rq_end()) {   // nothing queued: wait for a record (the replay wakes it after each one, when it sleeps)
+            int spun = 0, ns = rq_spin(); while (spun++ < ns && r == rq_end()) sched_yield();   // briefly: the replay wakes it for a batch or a submission
+            if (r == rq_end()) { pthread_mutex_lock(&g_rq_mu); atomic_store(&g_rq_csleep, 1); atomic_fetch_add_explicit(&g_rq_sleeps, 1, memory_order_relaxed);
+                while (r == rq_end()) pthread_cond_wait(&g_rq_cdata, &g_rq_mu);
                 atomic_store(&g_rq_csleep, 0); pthread_mutex_unlock(&g_rq_mu); g_rq_t_wake = tl_now();
                 uint64_t sg = atomic_exchange(&g_rq_sig_ns, 0); if (sg) { uint64_t d = clock_gettime_nsec_np(CLOCK_MONOTONIC) - sg; g_rqw_h[rq_bin(d)]++; g_rqw_ns += d; } }   // (DM_VK_REC_TIME)
             continue; }

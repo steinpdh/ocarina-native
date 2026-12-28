@@ -1,4 +1,4 @@
-// What the upscaler passes in place of a game's upscaler network share (gfx_vk_upsq.inc: up_bicubic.comp, up_sgsr.comp, up_easu.comp, up_rcas.comp): the input as a
+// What the upscaler passes in place of a game's upscaler network share (gfx_vk_upsq.inc: up_bicubic.comp, up_sgsr.comp, up_easu.comp, up_rcas.comp, up_scaleforce.comp): the input as a
 // sampled texture, the output an RGBA16F image (the replay's intermediate, which a blit turns into the network's output format), one output pixel per invocation.
 // Push constants: con0-con3 FSR's EASU constants (FsrEasuCon), size the output's, sharp a pass's sharpness, flags bit 0: square on the way out. The network's input is
 // square-root colour (Ocarina of Time's pre-pass a335c1db6270c355), close to the gamma-2 space these filters are made for, and its output linear colour: the last pass squares

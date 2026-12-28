@@ -7,8 +7,9 @@
 static inline int ie_clean(int gpu_w, int pool_read, int pkg, int shared, int filled, uint64_t last_present, uint64_t now, uint64_t age) {
     return !gpu_w && !pool_read && (pkg || (shared && filled)) && now - last_present >= age;
 }
-// A shared image: its pool, its storage range there, the presents of its last lookup and of its last write by the GPU (0: none), and the caller's own pointer for it
-typedef struct { uint64_t pool; int64_t lo, hi; uint64_t last_present, last_w; void *p; } ie_ent;
+// A shared image: its pool, its storage range there, the presents of its last lookup and of its last write by the GPU (0: none), the caller's own pointer for it, the
+// present it was made at and its description (a hash: equal for the same one)
+typedef struct { uint64_t pool; int64_t lo, hi; uint64_t last_present, last_w; void *p; uint64_t born, desc; } ie_ent;
 // a was overwritten by b: b was written after a's last lookup and covers at least half of a's storage (layouts are padded: an image another one only clips at its
 // edge kept its content on the console), and a had no lookup for age presents
 static inline int ie_overwritten(const ie_ent *a, const ie_ent *b, uint64_t now, uint64_t age) {
@@ -28,6 +29,16 @@ static inline void ie_sweep(ie_ent *e, uint32_t n, uint64_t now, uint64_t age, u
         if (ie_overwritten(&e[i], &e[j], now, age)) mark[i] = 1;
         if (ie_overwritten(&e[j], &e[i], now, age)) mark[j] = 1;
     }
+}
+// Moved: of the entries ie_sweep marked (at a short age), keeps the marks of those the game draws elsewhere now: their pool has an image of the same description made after
+// their last lookup. A target that shares its storage with others within a frame, or that is drawn every few frames, has none and keeps the longer age. How many stay marked
+static inline uint32_t ie_moved(const ie_ent *e, uint32_t n, uint8_t *mark) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; i++) if (mark[i]) {
+        uint32_t j = 0; while (j < n && !(j != i && e[j].desc == e[i].desc && e[j].pool == e[i].pool && e[j].born > e[i].last_present)) j++;
+        if (j == n) mark[i] = 0; else k++;
+    }
+    return k;
 }
 // An image the pressure or budget rule may take (its content made again by its next lookup, no lookup for a few presents): its last lookup, its bytes, the caller's pointer
 typedef struct { uint64_t last_present, bytes; void *p; } ie_cand;

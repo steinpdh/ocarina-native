@@ -18,7 +18,7 @@ DM_VK_RAW_GMEM_NOPTR=0
 # Kokiri Forest from 10.4 to 15.8 fps (raw global memory on), over half of the game's 30. No network detail is added. =0 in env.txt runs the network
 # Since 2026-11-29 the network runs by default (the launcher's Upscaler, Game's own): with its HMMA helper lowered (dm/android/tools/spv_hmma.py, BananaNative's
 # hmma_lds) fa3033d05c0a41d6 takes 7.0 ms a frame on the Odin 3 with Qualcomm's driver (25.6 before), 11.2 on Turnip; the picture is the game's own.
-# DM_VK_UPSCALER (2026-12-01): game, bicubic, sgsr (Snapdragon GSR 1) or fsr (AMD FSR 1) in the network's place, the launcher's Upscaler; Back in the
+# DM_VK_UPSCALER (2026-12-01): game, bicubic, sgsr (Snapdragon GSR 1), fsr (AMD FSR 1) or scaleforce in the network's place, the launcher's Upscaler; Back in the
 # game slides in the in-game menu, which switches between them as the game runs (gfx_vk_upsq.inc). DM_VK_UPSCALER_SQUARE=1, the old switch, is bicubic now
 DM_VK_UPSCALER=game
 # DM_VK_POOL_FILEBACK=auto: on a phone under 14 GiB of RAM, this game's texture pools (2.9 GB: 2,432, 232, 202 and 88 MiB) are backed by a file, so what it keeps
@@ -57,6 +57,11 @@ DM_VK_IND_FWD=1
 # Odin 3 (NPU on) 29.16 / 30.47 / 29.87 against 27.92 / 28.87 / 28.46 (+1.4), frames over 50 ms 6-50 against 59-65 and 8-14 against 22-44, upload time over the route
 # 70-130 ms against 540-626. =0 in env.txt waits for everything
 DM_VK_UP_RANGE=1
+# DM_SPV_BTREE: the compute shaders that solve the plants' stems, read by the host on Qualcomm's 512.800 drivers before .72 alone (gfx_vk_draw.inc bcast_on; a nubia Z70
+# Ultra's 512.800.40). That driver places nodes 2 to 5 of a stem on one point, and with it whole leaves; these read every lane by broadcasts instead (spv_btree.h).
+# <key>:<mask>: only the reads whose bit is set (by their order) take broadcasts, the others ballots, for the three that cost most: 10 or fewer of their 62 to 67 reads, found by
+# trying sets on the Odin 3 with that driver (2026-12-23, Kokiri Forest, the stems' segments against 512.800.72's). None, or the wrong ones, moves stems again
+DM_SPV_BTREE=3129e6cd55cad698,3b8ecb1aa4207240,4419daaf33242e9b,49d003551e7dcaf1,51df18ef9b135557,584eb5c7a724ec2e,58f47abfa0a84773:c0000,761a3501cabcd3ad,7d1481cf3458b690,a34dfd665c30613d,c9cea00427dc1dcb,cee08c634ef1f343:ff000,d220505f07382e7e,d731a68214175cbc,de5a4f469cb990b2,df139f3994378896,e6ae3f369b866499,e855420a39e60874:ff0000,f9704bde9be49743,fd42c9a071b5f271
 # DM_FPS_UNLOCK=1: the unlocked frame rate (patches.py frame_step, loader.c): the game steps by the time each frame took and frames are shown as they are ready.
 # On the Odin 3, Turnip Gen8 V39, the warm save scene: 25.8 fps against 20.0 in whole vsyncs (GPU 36-38 ms a frame, 2026-11-29); the intro movie plays at its speed
 DM_FPS_UNLOCK=1

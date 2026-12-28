@@ -429,7 +429,7 @@ class Status:
 
 class Lines:
     """stdout while a step runs: every line to the log; spv_build.py's 'progress: <done>/<total>' and 'step: <part>' (each part counts again) to the status"""
-    def __init__(self, log, st): self.log, self.st, self.buf = log, st, ''
+    def __init__(self, log, st): self.log, self.st, self.buf, self.red = log, st, '', ''   # red: the last [RED] line, a tool's own reason when it stops (run_script)
     def write(self, b):
         self.log.write(b); self.buf += b
         *done, self.buf = self.buf.split('\n')
@@ -438,6 +438,7 @@ class Lines:
                 d, _, t = ln[10:].partition('/')
                 if d.isdigit() and t.isdigit(): self.st.set(done=int(d), total=int(t), unit='shaders')
             elif ln.startswith('step: '): self.st.set(force=True, phase=ln[6:].strip(), done=0, total=0)
+            elif ln.startswith('[RED] '): self.red = ln[6:].strip()
         return len(b)
     def flush(self): self.log.flush()
 
@@ -452,14 +453,38 @@ def tools_digest():   # the tools a Prepare's steps run, so a changed app makes 
     return h.hexdigest()[:16]
 
 
+SHADERS_ROOM = 10_000_000_000   # free on the work folder's drive before a first Prepare: what spv_build.py asks for (room: 8.6 GB for the game's shaders) and what the steps before it leave there
+
+
+def space_text(need, free): return (f'Not enough free space: translating the shaders needs about {size_text(need)} free for a while, and there are {size_text(free)}. '
+                                    f'Free {size_text(need - free + 50_000_000)} more, then start Prepare again. What is done already is kept')
+
+
+def first_room(work, game):
+    """A first Prepare without room for the shaders' step stops before the steps ahead of it: on an AYN Thor they took six minutes, then it stopped there. One that has
+    translated shaders already (an update, a run that goes on) needs less and is left to spv_build.py's own check"""
+    if (work / 'spv').exists() or (game / 'spv.pack').is_file(): return
+    try: free = shutil.disk_usage(work).free
+    except OSError: return
+    if free < SHADERS_ROOM: raise Error(space_text(SHADERS_ROOM, free))
+
+
+def why_stopped(script, code, red):   # what the launcher shows when a tool stops: the reason it gave (its last [RED] line), not its exit code alone
+    import re
+    m = re.search(r'not enough free space .* has ([0-9.]+) GB free, and they need about ([0-9.]+) GB there', red)
+    if m: return space_text(float(m[2]) * 1e9, float(m[1]) * 1e9)
+    return red or f'{Path(script).name} stopped: {code}'
+
+
 def run_script(script, argv, fatal=True):   # a tool's script in this process, as its program would run (the app may not start one)
     import runpy
     old = sys.argv
+    if isinstance(sys.stdout, Lines): sys.stdout.red = ''
     sys.argv = [str(script)] + [str(a) for a in argv]
     try: runpy.run_path(str(script), run_name='__main__')
     except SystemExit as e:
         if e.code not in (None, 0):
-            if fatal: raise Error(f'{Path(script).name} stopped: {e.code}') from None
+            if fatal: raise Error(why_stopped(script, e.code, getattr(sys.stdout, 'red', ''))) from None
             print(f'[RED] {Path(script).name} stopped: {e.code}')
     finally: sys.argv = old
 
@@ -508,6 +533,7 @@ def prepare(nup, work, game, xlate, fonts=None, j=None, allow_damaged=False, rep
         def stamp(name): (work / f'done.{name}').write_text(keys[name])
         steps = todo(work, game, keys)
         if not steps: say('prepare: the game is ready already')
+        elif 'shaders' in steps: first_room(work, game)
         for name in STEPS:
             if name not in steps: say(f'{name}: done before'); continue
             st.step(name); t = time.monotonic()

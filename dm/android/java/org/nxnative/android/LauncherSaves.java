@@ -266,6 +266,7 @@ final class LauncherSaves {
     // so it pushes to <external files>/import/<title ID>/, and the launcher takes it at its start and whenever it comes back to the front, with the same dialogs as an
     // import from the picker. One at a time; a game that is running waits until it isn't
     static final String SEEN = "import_seen_";
+    boolean asking() { return busy || source != null; }
     void incoming() {
         if (busy || source != null) return;
         File[] ds = new File(l.ext, "import").listFiles(); if (ds == null) return;

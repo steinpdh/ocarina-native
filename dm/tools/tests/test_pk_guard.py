@@ -30,6 +30,7 @@ X int g_aside(const char *l, const char *a) { return pkg_set_aside(l, a); }
 X size_t g_prec(void) { return sizeof(pgd_rec); }
 X void g_pmake(pgd_rec *r, char kind, uint32_t drv, uint32_t host, const char *a, const char *b, int z) { const char *sh[4] = {a, b, NULL, NULL}; pgd_make(r, kind, drv, host, sh, z); }
 X void g_pnote(int fd, const pgd_rec *r) { pgd_note(fd, r); }
+X void g_punnote(int fd) { pgd_unnote(fd); }
 X int g_ptake(const char *p, pgd_rec *r) { return pgd_take(p, r); }
 X size_t g_pload(const char *p, uint32_t drv, uint32_t host, pgd_rec **out) { return pgd_skip_load(p, drv, host, out); }
 X uint32_t g_phost(const char *b) { return pgd_host(b); }
@@ -205,6 +206,12 @@ class PkGuard(unittest.TestCase):
         self.assertEqual(self.ptake(mk), r); self.assertFalse(os.path.exists(mk)); self.assertIsNone(self.ptake(mk))
         Path(mk.decode()).write_bytes(r[:50]); self.assertIsNone(self.ptake(mk))   # a part record
         Path(mk.decode()).write_bytes(b'X' + r[1:]); self.assertIsNone(self.ptake(mk))   # not a record
+
+    def test_a_record_taken_back_blames_nothing(self):   # the crash came with the process's memory mappings used up (gfx_vk_maps.inc)
+        mk = str(self.d / 'back.pcrash1').encode()
+        fd = self.lib.g_open(mk); self.lib.g_pnote(fd, self.prec(b'g', 7, b'a039399e6336de1b')); self.lib.g_punnote(fd); os.close(fd)
+        self.assertIsNone(self.ptake(mk)); self.assertFalse(os.path.exists(mk))
+        self.lib.g_punnote(-1)   # no marker: nothing to do
 
     def test_the_play_skip_list_is_kept_per_driver_version_and_host_build(self):
         sk = str(self.d / 'c.pskip1').encode(); n = self.lib.g_prec()

@@ -32,7 +32,7 @@ import org.nxnative.android.hud.SocTemp;
  * right; until 2026-12-13 the top right), laid out as peanuts-native's overlay table
  * (dev.peanuts.overlay.Hud): FPS large, a bar graph of the newest frames coloured against the window's median (green up to 115 % of it, red from twice it), the 1% low,
  * the frame time, the GPU's time a frame and its clock, the NPU's time a run and its share of the time (only while the game's upscaler runs there), the main CPU cluster's clock cap, the SoC's hottest CPU / GPU zone (SocTemp, from peanuts-native), the battery, the
- * game's memory and the phone's, the Vulkan driver. Drawn twice a second into a bitmap on the UI thread and handed to the host (Gamepad.nativeHudSet), whose present blends
+ * game's memory and the phone's, the Vulkan driver's vendor and, under it, its version. Drawn twice a second into a bitmap on the UI thread and handed to the host (Gamepad.nativeHudSet), whose present blends
  * it over each image it shows (front_android.c hud_draw; its background as transparent as DM_HUD_TRANSPARENCY), as peanuts-native puts its overlay into the picture: an Android view over the game made the app's window draw a new buffer at every change and
  * the compositor take a second changing layer, which cost a GPU-bound game frames (peanuts-native issue #34). Each reading that needs a file or a system call is made on
  * a thread of its own every 2 s; the UI thread formats the last ones. DM_HUD=fps (FPS): the frame rate alone, the first row, in a block of its own size (it replaced
@@ -58,7 +58,7 @@ final class Hud {
     private float fps = Float.NaN;
     private Bitmap bm; private Canvas canvas; private ByteBuffer px;
     private String lastKey;
-    private final String driver;
+    private String[] driver;   // the Vulkan driver that runs: its vendor and its version (Gamepad.nativeDriver), once the device is made
 
     // readings made every 2 s on their own thread (files and system calls), read here as they last were
     private static ExecutorService slow;
@@ -77,8 +77,6 @@ final class Hud {
         text.setTypeface(mono); text.setTextSize(11 * dp); text.setColor(WHITE);
         label.setTypeface(monoBold); label.setTextSize(11 * dp);
         big.setTypeface(monoBold); big.setTextSize(17 * dp); big.setColor(WHITE);
-        String d = Gamepad.nativeEnv("DM_VK_DRIVER");
-        driver = d == null || d.isEmpty() ? "Qualcomm" : FrameStats.shortDriver(d.replaceAll("\\.so$", "").replace('-', ' ').replace('_', ' '));
     }
 
     private static long readLong(String path) {
@@ -167,7 +165,8 @@ final class Hud {
         if (batLevel >= 0) rows.add(new Row("BAT", (Float.isNaN(batTemp) ? "" : String.format(Locale.ROOT, "%.0f° ", batTemp)) + batLevel + "%", FrameStats.LABEL_SOC));
         if (rss >= 0) rows.add(new Row("GAME", String.format(Locale.ROOT, "%.1fG", rss / GIB), FrameStats.LABEL_MEM));
         if (memTotal > 0) rows.add(new Row("RAM", String.format(Locale.ROOT, "%.1f/%.1fG", (memTotal - memAvail) / GIB, memTotal / GIB) + (memLow ? " low" : ""), FrameStats.LABEL_MEM));
-        rows.add(new Row("DRV", driver, GREY));
+        if (driver == null) { String d = Gamepad.nativeDriver(); if (d != null) driver = d.split("\n", 2); }
+        if (driver != null) { rows.add(new Row("DRV", driver[0], GREY)); if (driver.length > 1) rows.add(new Row("", driver[1], GREY)); }   // two lines: the vendor, the version
         Row prep = prepRow(); if (prep != null) rows.add(prep);
         return show(rows);
     }

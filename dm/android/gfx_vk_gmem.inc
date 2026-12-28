@@ -6,11 +6,16 @@
 // Without VK_EXT_external_memory_host (the Adreno 840 has none) Vulkan cannot import the guest's pages, so the pages become Vulkan memory instead, as Banana Native does: a pool's
 // bytes are copied into a new allocation of a host-visible, coherent, cached type that has a device address (VK_KHR_buffer_device_address), and the allocation is mapped at the
 // pool's own address (VK_EXT_map_memory_placed), replacing the anonymous pages there. The game, the replay's CPU copies and the GPU's raw loads and stores then reach the same
-// memory, as on the Mac. Only pools the game took a buffer address in are placed, when it first takes one (see "Placing a pool" below), and only those are in the table.
-// A driver without VK_EXT_map_memory_placed (the Galaxy S25 Edge's Adreno 830) gets the same layout another way, the same design as nx2android's zero-copy pools, written
+// memory, as on the Mac. That is the placed route, taken only where the next one isn't there (or with DM_VK_RAW_GMEM_AHB=0). Only pools the game took a buffer address in are placed, when it first takes one (see "Placing a pool" below), and only those are in the table.
+// The AHardwareBuffer route, the usual one, needs no VK_EXT_map_memory_placed and makes the same layout another way, the same design as nx2android's zero-copy pools, written
 // anew here: a piece's bytes go into an AHardwareBuffer (a BLOB, CPU-cached), whose dma-buf is mapped MAP_SHARED | MAP_FIXED over the pool's pages, and the buffer is
 // imported into Vulkan (VK_ANDROID_external_memory_android_hardware_buffer) with a device address. Pieces of at most 256 MiB there: the Adreno 830's allocator service aborted
-// on an 812 MB BLOB in nx2android's tests. DM_VK_RAW_GMEM_AHB=1 takes this route on a device that has both (a diagnostic)
+// on an 812 MB BLOB in nx2android's tests.
+// - Why it comes first where a driver offers both (Qualcomm's after 512.800): a pool's range is never without a mapping there. On the placed route vkFreeMemory takes the range
+//   down when a piece is given back, before the pool's pages move in, and another thread's mmap in between got its memory there (the highest gap in the process) and lost it
+//   to those pages. With 512.891.17 on the Odin 3 the linker crashed that way, opening the NPU's library as Castle Town's market appeared (2026-12-23, one of 19 runs with the NPU).
+//   And a merge's buffer is made ahead (gm_prep_merge): the 88 MiB texture pool's held the frame for 30 ms against 141 and 181. A device with both tries a small piece at the
+//   start (gm_ahb_works) and takes the placed route if its allocator or driver refuses it
 // - Pieces: an allocation holds at most maxMemoryAllocationSize (1 GiB on the Adreno 840), so a larger pool is placed in pieces, each a table entry of its own.
 // - Faulted in at once (MADV_POPULATE_READ): the Adreno's kernel driver fills a page at its first touch from the touch's distance to the start of its mapping, which is the
 //   wrong page once the dirty tracker's mprotect has split the mapping (Banana Native found it as Donkey Kong Bananza's textures holding other textures' blocks).
@@ -59,6 +64,7 @@ typedef struct { uintptr_t lo, hi; const void *pool; VkDeviceMemory m; VkBuffer 
 static void gm_np_made(void); static uint32_t gm_np_slot(VkBuffer b, VkDeviceSize n); static void gm_np_free(uint32_t s); static void gm_np_stat(void);   // gfx_vk_gmem_noptr.inc
 static int g_gm_on;   // the device has a route (gm_feat_take, gm_device_made); gm_on also asks gm_game
 static int g_gm_mode, g_gm_has_placed, g_gm_has_ahb;   // the route: 1 placed maps, 2 AHardwareBuffers; what the device offers
+static int g_gm_both;   // the AHardwareBuffer route with the placed one's extensions enabled too, for a device whose try fails (gm_ahb_works)
 static PFN_vkGetAndroidHardwareBufferPropertiesANDROID g_gm_ahbp;
 static PFN_vkMapMemory2KHR g_gm_map2; static PFN_vkUnmapMemory2KHR g_gm_unmap2; static PFN_vkGetBufferDeviceAddressKHR g_gm_bda;
 static VkPhysicalDeviceBufferDeviceAddressFeaturesKHR g_gm_bdq; static VkPhysicalDeviceMapMemoryPlacedFeaturesEXT g_gm_mpq;   // what the device offers
@@ -96,17 +102,17 @@ static void *gm_feat_query(void *next) {   // into vkGetPhysicalDeviceFeatures2'
     return &g_gm_mpq;
 }
 static int gm_feat_take(const char **dext, uint32_t *nde) {   // after the query: the route, and its extensions to enable
-    const char *e = getenv("DM_VK_RAW_GMEM_AHB"); int ahb_first = e && *e == '1';
-    g_gm_mode = g_gm_has_placed && g_gm_mpq.memoryMapPlaced && !(ahb_first && g_gm_has_ahb) ? 1 : g_gm_has_ahb ? 2 : 0;
+    const char *e = getenv("DM_VK_RAW_GMEM_AHB"); int placed = g_gm_has_placed && g_gm_mpq.memoryMapPlaced, no_ahb = e && *e == '0';   // =0: the placed route where there are both (a diagnostic)
+    g_gm_mode = g_gm_has_ahb && !(no_ahb && placed) ? 2 : placed ? 1 : 0; g_gm_both = g_gm_mode == 2 && placed;
     if (!g_gm_bdq.bufferDeviceAddress || !g_gm_mode) { LOG("[RED] [vk] raw global memory: bufferDeviceAddress %u, memoryMapPlaced %u, AHardwareBuffer import %u: off, raw loads read 0", g_gm_bdq.bufferDeviceAddress, g_gm_mpq.memoryMapPlaced, g_gm_has_ahb); return 0; }
     dext[(*nde)++] = "VK_KHR_buffer_device_address";
-    if (g_gm_mode == 1) { dext[(*nde)++] = "VK_KHR_map_memory2"; dext[(*nde)++] = "VK_EXT_map_memory_placed"; }
-    else { dext[(*nde)++] = "VK_ANDROID_external_memory_android_hardware_buffer"; dext[(*nde)++] = "VK_EXT_queue_family_foreign"; }
+    if (g_gm_mode == 1 || g_gm_both) { dext[(*nde)++] = "VK_KHR_map_memory2"; dext[(*nde)++] = "VK_EXT_map_memory_placed"; }
+    if (g_gm_mode == 2) { dext[(*nde)++] = "VK_ANDROID_external_memory_android_hardware_buffer"; dext[(*nde)++] = "VK_EXT_queue_family_foreign"; }
     return 1;
 }
 static void *gm_feat_enable(void *next) {   // into vkCreateDevice's chain
     g_gm_bde = (VkPhysicalDeviceBufferDeviceAddressFeaturesKHR){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR, .pNext = next, .bufferDeviceAddress = VK_TRUE};
-    if (g_gm_mode != 1) return &g_gm_bde;
+    if (g_gm_mode != 1 && !g_gm_both) return &g_gm_bde;
     g_gm_mpe = (VkPhysicalDeviceMapMemoryPlacedFeaturesEXT){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT, .pNext = &g_gm_bde, .memoryMapPlaced = VK_TRUE,
                                                           .memoryUnmapReserve = g_gm_mpq.memoryUnmapReserve};
     return &g_gm_mpe;
@@ -117,6 +123,7 @@ static uint64_t gm_size_env(const char *name) {   // bytes, or whole K / M / G; 
     return (uint64_t)v << sh;
 }
 static void gm_frz_register(void);   // gfx_vk_gmem_lazy.inc
+static int gm_ahb_works(void);
 static const char *gm_cap_str(void) { static char b[96]; snprintf(b, sizeof b, ", at most %.2f GiB placed (DM_VK_RAW_GMEM_MAX%s)", g_gm_cap / 1073741824.0, getenv("DM_VK_RAW_GMEM_MAX") ? "" : "; a quarter of the device's memory"); return b; }
 // Where the driver places ordinary allocations in the GPU's address space, once at start: a 1 MiB buffer of each memory type with a device address, logged and freed. A lost
 // device's fault address far from the placed pieces (gm_fault_near) is then read against these (Qualcomm's driver: AHardwareBuffer imports and other memory in ranges of their own)
@@ -141,6 +148,7 @@ static void gm_device_made(void) {   // the device has the extensions: their ent
     g_gm_map2 = (PFN_vkMapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkMapMemory2KHR"); g_gm_unmap2 = (PFN_vkUnmapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkUnmapMemory2KHR");
     g_gm_bda = (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetBufferDeviceAddressKHR");
     g_gm_ahbp = (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)vkGetDeviceProcAddr(g_vk.dev, "vkGetAndroidHardwareBufferPropertiesANDROID");
+    if (g_gm_both && g_gm_map2 && g_gm_unmap2 && (!g_gm_ahbp || !g_gm_bda || !gm_ahb_works())) g_gm_mode = 1;
     if (!g_gm_bda || (g_gm_mode == 1 ? !g_gm_map2 || !g_gm_unmap2 : !g_gm_ahbp)) { LOG("[RED] [vk] raw global memory: the extensions' entry points are missing: off"); return; }
     gm_va_probe();
     VkPhysicalDeviceMapMemoryPlacedPropertiesEXT pp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT};
@@ -166,7 +174,7 @@ static void gm_device_made(void) {   // the device has the extensions: their ent
     g_gm_on = 1;
     if (g_gm_mode == 2) LOG("[vk] raw global memory on (DM_VK_RAW_GMEM=1): memory pools become AHardwareBuffers mapped at their own addresses and imported with device addresses "
                             "(%s), pieces of up to %llu MiB%s",
-                            g_gm_has_placed ? "DM_VK_RAW_GMEM_AHB=1" : "no VK_EXT_map_memory_placed", (unsigned long long)(g_gm_piece >> 20), g_gm_cap ? gm_cap_str() : "");
+                            g_gm_has_placed ? "chosen before VK_EXT_map_memory_placed" : "no VK_EXT_map_memory_placed", (unsigned long long)(g_gm_piece >> 20), g_gm_cap ? gm_cap_str() : "");
     else LOG("[vk] raw global memory on (DM_VK_RAW_GMEM=1): memory pools become placed Vulkan memory at their own addresses, memory type %u (flags %#x), pieces of up to %llu MiB, "
         "alignment %llu, unmap reserve %u%s", g_gm_mt, g_vk.mp.memoryTypes[g_gm_mt].propertyFlags,
         (unsigned long long)(g_gm_piece >> 20), (unsigned long long)g_gm_align, g_gm_mpq.memoryUnmapReserve, g_gm_cap ? gm_cap_str() : "");
@@ -380,6 +388,14 @@ static int gm_place1_ahb(uintptr_t lo, size_t n, gm_seg *s) {   // as gm_place1,
         t_gn.what = 9; t_gn.mbs = 16.0 / ((gm_now() - r0) / 1e9) + (double)(sum & 0); t_gn.ms = dt / 1e6; }
     return 1;
 }
+// A 2 MiB piece placed and let go again, before any pool: 1 when it came up with its bytes and a device address
+static int gm_ahb_works(void) {
+    size_t n = 2u << 20; uint8_t *a = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (a == MAP_FAILED) return 1;   // no room to try: as without the try
+    a[0] = 0x5a; a[n - 1] = 0xa5; gm_seg s; int ok = gm_place1_ahb((uintptr_t)a, n, &s);
+    if (ok) { ok = a[0] == 0x5a && a[n - 1] == 0xa5 && s.gpu; vkDestroyBuffer(g_vk.dev, s.b, NULL); vkFreeMemory(g_vk.dev, s.m, NULL); AHardwareBuffer_release(s.ahb); }
+    if (!ok) LOG("[vk] raw global memory: this device refused an AHardwareBuffer over a pool's pages (step %d, %d): placed maps instead", t_gn.what, t_gn.r);
+    munmap(a, n); return ok;
+}
 static void gm_note_log(const gm_note *g) {   // t_gn, outside the swap
     switch (g->what) {
     case 1: LOG("[RED] [vk] raw global memory: vkCreateBuffer of %zu bytes failed: the pool at %#lx stays anonymous", g->n, (unsigned long)g->lo); break;
@@ -472,7 +488,7 @@ static int gm_seg_giveback(const gm_seg *s) {
     for (uintptr_t a = s->lo; a < s->hi; a += 4096) {
         const uint64_t *w = (const uint64_t *)a; uint64_t o = 0; for (int j = 0; j < 512 && !o; j++) o |= w[j];
         if (o) memcpy(t + (a - s->lo), (const void *)a, 4096); }
-    if (!s->ahb) {   // a placed map: the free takes the range down, so it comes before the pages move in
+    if (!s->ahb) {   // a placed map: the free takes the range down, so it comes before the pages move in (another thread's mmap can land there meanwhile: see the top)
         VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .flags = g_gm_mpq.memoryUnmapReserve ? VK_MEMORY_UNMAP_RESERVE_BIT_EXT : 0, .memory = s->m};
         g_gm_unmap2(g_vk.dev, &ui);
         vkDestroyBuffer(g_vk.dev, s->b, NULL); vkFreeMemory(g_vk.dev, s->m, NULL); }

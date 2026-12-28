@@ -1,4 +1,4 @@
-// ---------------- A game's upscaler network replaced: bicubic, Snapdragon GSR 1, AMD FSR 1 or bilinear, chosen live (included by gfx_vk.c after gfx_vk_bcdec.inc) ----------------
+// ---------------- A game's upscaler network replaced: bicubic, Snapdragon GSR 1, AMD FSR 1, ScaleForce or bilinear, chosen live (included by gfx_vk.c after gfx_vk_bcdec.inc) ----------------
 // Ocarina of Time upscales its 1440x810 scene to 1920x1080 with a neural network in one compute dispatch (agl's NDSR, fa3033d05c0a41d6: HMMA tiles through shared
 // memory). It draws the picture right since its input is written (#193) and its warp operations fit 64-lane subgroups (#189), but it is the frame's slowest step: on the
 // OnePlus Pad 3's Adreno 830 21 of a frame's 45 ms of GPU work (Kokiri Forest 10.4 fps, 15.8 replaced), on the Galaxy Z Fold 8's Adreno 840 GPU 73 against 41-48 ms (11.0
@@ -18,6 +18,7 @@
 //               sharpness (Qualcomm's 2.0)
 //     fsr       shaders/up_easu.comp, then up_rcas.comp: AMD's FidelityFX Super Resolution 1, edge-adaptive upsampling and contrast-adaptive sharpening;
 //               DM_VK_UPSCALER_FSR_SHARP, RCAS's sharpness in stops (0 the most; 0.25 as BananaNative runs it), below 0 no RCAS
+//     scaleforce  shaders/up_scaleforce.comp: ScaleForce (BreadFish64's ScaleFish), one bilinear sample moved off the side of an edge that differs more; no sharpening
 //     bilinear  shaders/upscale_square.comp: a bilinear sample (what DM_VK_UPSCALER_SQUARE=1 did before)
 //   Each works on the network's input, square-root encoded colour (close to the gamma-2 space the filters are made for), and its last pass squares it into the linear
 //   colour the network writes (only an E5B9G9R9 input is that encoding: a B10G11R11 one is linear, as BananaNative found). The result goes to an RGBA16F intermediate of the
@@ -42,12 +43,15 @@ static const uint32_t k_up_easu[] =
 static const uint32_t k_up_rcas[] =
 #include "shaders/up_rcas.comp.inc"
 ;
+static const uint32_t k_up_scaleforce[] =
+#include "shaders/up_scaleforce.comp.inc"
+;
 static const uint32_t k_up_fxaa[] =
 #include "shaders/up_fxaa.comp.inc"
 ;
-enum { UP_GAME, UP_BICUBIC, UP_SGSR, UP_FSR, UP_BILINEAR, UP_N, UP_RCAS = UP_N, UP_FXAA };   // DM_VK_UPSCALER's values in this order; UP_RCAS: FSR's second pass, UP_FXAA: the anti-aliasing pass (pipelines of their own)
-static const char *const k_up_name[UP_N] = {"game", "bicubic", "sgsr", "fsr", "bilinear"};
-static const char *const k_up_what[UP_N] = {"the game's network", "bicubic (Catmull-Rom)", "Snapdragon GSR 1", "AMD FSR 1", "a bilinear scale"};
+enum { UP_GAME, UP_BICUBIC, UP_SGSR, UP_FSR, UP_SCALEFORCE, UP_BILINEAR, UP_N, UP_RCAS = UP_N, UP_FXAA };   // DM_VK_UPSCALER's values in this order; UP_RCAS: FSR's second pass, UP_FXAA: the anti-aliasing pass (pipelines of their own)
+static const char *const k_up_name[UP_N] = {"game", "bicubic", "sgsr", "fsr", "scaleforce", "bilinear"};
+static const char *const k_up_what[UP_N] = {"the game's network", "bicubic (Catmull-Rom)", "Snapdragon GSR 1", "AMD FSR 1", "ScaleForce", "a bilinear scale"};
 static VkShaderModule g_upsq_m; static VkDescriptorSetLayout g_upsq_dsl; static VkPipelineLayout g_upsq_pl; static VkPipeline g_upsq_p; static VkSampler g_upsq_smp;
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView iv; uint32_t w, h; } up_img;
 static up_img g_upsq_tmp, g_up_mid;   // the RGBA16F intermediates, kept while the output's size stays: the passes write them in turn, and the last one written is blitted into the output
@@ -64,7 +68,7 @@ static int up_mode(void) {
     int m = atomic_load(&g_up_mode); if (m >= 0) return m;
     const char *e = getenv("DM_VK_UPSCALER"), *q = getenv("DM_VK_UPSCALER_SQUARE"); m = UP_GAME;
     if (e && *e) { int k = -1; for (int i = 0; i < UP_N; i++) if (!strcmp(e, k_up_name[i])) k = i;
-        if (k < 0) LOG("[RED] [vk] DM_VK_UPSCALER=%s: not one of game, bicubic, sgsr, fsr, bilinear: the game's network", e); else m = k; }
+        if (k < 0) LOG("[RED] [vk] DM_VK_UPSCALER=%s: not one of game, bicubic, sgsr, fsr, scaleforce, bilinear: the game's network", e); else m = k; }
     else if (q && *q == '1') m = UP_BICUBIC;   // the old switch's stand-in, bicubic since 2026-12-01
     int was = -1; if (atomic_compare_exchange_strong(&g_up_mode, &was, m)) LOG("[vk] upscaler: %s (DM_VK_UPSCALER=%s)", k_up_what[m], k_up_name[m]);
     return atomic_load(&g_up_mode);
@@ -77,7 +81,7 @@ int vk_upscaler(int set) {
 }
 int dm_gfx_upscaler(const char *name) {   // DM_CTL "upscaler <name>" (hle_hid.c): as the in-game menu's choice, for a scripted run
     for (int i = 0; i < UP_N; i++) if (!strcmp(name, k_up_name[i])) { LOG("DM_CTL: upscaler %s", name); return vk_upscaler(i); }
-    LOG("[RED] DM_CTL upscaler %s: not one of game, bicubic, sgsr, fsr, bilinear", name); return -1;
+    LOG("[RED] DM_CTL upscaler %s: not one of game, bicubic, sgsr, fsr, scaleforce, bilinear", name); return -1;
 }
 static int aa_mode(void) {
     int m = atomic_load(&g_aa_mode); if (m >= 0) return m;
@@ -114,6 +118,53 @@ static int upsq_match(const vshader *s) {
     return s->nsb == 1 && !(s->sb[0].flags & 1) && s->ntx == 1 && s->tx[0].type == 3 && s->tx[0].array <= 1 && !s->tx[0].separate
         && s->nim == 1 && s->im[0].type == 3 && s->im[0].array <= 1 && s->im[0].flags == 7 ? 2 : 0;   // images' flags 7: loaded and stored, no atomics
 }
+// ---- The game's own sharpening ----
+// agl's NDSR networks end in an unsharp filter over their luma: each output pixel gets strength x (1/2 of itself less 1/8 of each of its four neighbours) on top. The strength is
+// one float of the game's push constants (word 28: 2.5 in Ocarina of Time, so 1.25 times a pixel's difference from its neighbours' mean). DM_VK_UPSCALER_GAME_SHARP is the
+// share of it kept, 0 (none) to 1 (the default, as the game made it); the launcher's and the in-game menu's Game's sharpening. The network's constants are bound as a copy
+// with that float scaled (stage_set, up_sharp_bank), so the network itself, its parts with the middle on the NPU too, runs as it is
+static _Atomic int g_up_sharp = -1;   // percent; -1 before it is read
+static int up_sharp(void) {
+    int v = atomic_load(&g_up_sharp); if (v >= 0) return v;
+    float f = up_envf("DM_VK_UPSCALER_GAME_SHARP", 1.0f); v = f >= 0 && f <= 1 ? (int)(f * 100 + 0.5f) : 100;
+    if (!(f >= 0 && f <= 1)) LOG("[RED] [vk] DM_VK_UPSCALER_GAME_SHARP=%s: 0 to 1: the game's own", getenv("DM_VK_UPSCALER_GAME_SHARP"));
+    int was = -1; atomic_compare_exchange_strong(&g_up_sharp, &was, v); return atomic_load(&g_up_sharp);
+}
+int vk_sharpness(int set) {   // the in-game menu's: as vk_upscaler, for DM_VK_UPSCALER_GAME_SHARP, in percent
+    int was = up_sharp(); if (set >= 0 && set <= 100 && set != was) atomic_store(&g_up_sharp, set);
+    return up_sharp();
+}
+// Where a network's module reads that strength: the byte offset in the push constants (binding b of its set) of the one float it multiplies by both -1/8 and 1/2; 0: none.
+// Of Ocarina of Time's 61 NDSR and NDVE compute shaders the 15 last passes of the upscaler have it, at 0x70, and no other
+static uint32_t up_sharp_at(const uint32_t *w, size_t n, uint32_t b) {
+    if (n < 5 || w[0] != 0x07230203u) return 0;
+    uint32_t bound = w[3], at = 0; if (!bound || bound > 1u << 24) return 0;
+    enum { CONST = 1, VAR, CHAIN, LOADED }; uint8_t *kind = calloc(bound, 1), *seen = calloc(DMSH_PUSH_SIZE / 4, 1); uint32_t *val = calloc(bound, 4);
+    for (size_t i = 5; kind && seen && val && i < n && !at; ) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff; const uint32_t *o = w + i; if (!len || i + len > n) break;
+        #define ID(k) (o[k] < bound ? o[k] : 0)
+        if (op == 43 && len == 4) { kind[ID(2)] = CONST; val[ID(2)] = o[3]; }   // OpConstant, one word
+        else if (op == 71 && len == 4 && o[2] == 33 && o[3] == b) kind[ID(1)] = VAR;   // OpDecorate Binding b (decorations come before the constants and the variables)
+        else if (op == 65 && len == 7 && kind[ID(3)] == VAR && kind[ID(4)] == CONST && !val[ID(4)] && kind[ID(5)] == CONST && kind[ID(6)] == CONST && val[ID(5)] < DMSH_PUSH_SIZE / 16 && val[ID(6)] < 4) {   // OpAccessChain: member 0, vec4, component
+            kind[ID(2)] = CHAIN; val[ID(2)] = 4 * val[ID(5)] + val[ID(6)]; }
+        else if (op == 61 && len >= 4 && kind[ID(3)] == CHAIN) { kind[ID(2)] = LOADED; val[ID(2)] = val[ID(3)]; }   // OpLoad
+        else if (op == 133 && len == 5) for (int t = 0; t < 2; t++) { uint32_t x = ID(3 + t), y = ID(4 - t);   // OpFMul
+            if (kind[x] == LOADED && kind[y] == CONST) { seen[val[x]] |= val[y] == 0xbe000000u ? 1 : val[y] == 0x3f000000u ? 2 : 0; if (seen[val[x]] == 3) at = 4 * val[x]; } }
+        #undef ID
+        i += len; }
+    free(kind); free(seen); free(val);
+    return at;
+}
+static void up_sharp_find(vshader *s) {   // at the shader's making (sh_make): a network this file handles, its module read once more for it
+    for (int i = 0; i < s->ncb; i++) if (s->cb[i].slot == DMSH_PUSH_BANK) {
+        char p[700]; snprintf(p, sizeof p, "%s/%s.spv", g_spv_dir, s->key); size_t len = 0; char *m = spv_file(p, &len);
+        if (m) { s->sharp = up_sharp_at((const uint32_t *)(const void *)m, len / 4, (uint32_t)s->cb[i].binding); free(m); } return; }
+}
+static const void *up_sharp_bank(const vshader *s, const void *src, uint8_t *bank) {   // the push constants to bind: the game's, or bank with the strength scaled
+    int v = up_sharp(); static int said = 100; float f; memcpy(&f, (const uint8_t *)src + s->sharp, 4);
+    if (v != said) { said = v; LOG("[vk] the game's sharpening at %d %%: its upscaler network's strength %g, %g of it bound (DM_VK_UPSCALER_GAME_SHARP)", v, f, f * v / 100); }
+    if (v == 100) return src;
+    memcpy(bank, src, DMSH_PUSH_SIZE); f = f * v / 100; memcpy(bank + s->sharp, &f, 4); return bank;
+}
 static int upsq_init(void) {   // the bilinear shader, the sampler, the layouts and the bilinear pipeline, once; 0 when they cannot be made (the network then runs)
     static int failed; if (g_upsq_p) return 1; if (failed) return 0;
     VkShaderModuleCreateInfo mc = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof k_upsq_cs, .pCode = k_upsq_cs};
@@ -133,12 +184,12 @@ static int upsq_init(void) {   // the bilinear shader, the sampler, the layouts 
     if (!ok) { failed = 1; g_upsq_p = VK_NULL_HANDLE; RED_ONCE(126, "upscaler replacement: its shader, layouts or pipeline could not be made: the network runs"); }
     return ok;
 }
-static VkPipeline up_pipe(int k) {   // UP_BICUBIC, UP_SGSR, UP_FSR (EASU), UP_RCAS or UP_BILINEAR, made at first use; VK_NULL_HANDLE when it cannot be (the network then runs)
+static VkPipeline up_pipe(int k) {   // UP_BICUBIC, UP_SGSR, UP_FSR (EASU), UP_SCALEFORCE, UP_RCAS or UP_BILINEAR, made at first use; VK_NULL_HANDLE when it cannot be (the network then runs)
     if (!upsq_init()) return VK_NULL_HANDLE;
     if (k == UP_BILINEAR) return g_upsq_p;
     if (g_up_p[k] || g_up_failed[k]) return g_up_p[k];
-    const uint32_t *code = k == UP_BICUBIC ? k_up_bicubic : k == UP_SGSR ? k_up_sgsr : k == UP_FSR ? k_up_easu : k == UP_RCAS ? k_up_rcas : k_up_fxaa;
-    size_t size = k == UP_BICUBIC ? sizeof k_up_bicubic : k == UP_SGSR ? sizeof k_up_sgsr : k == UP_FSR ? sizeof k_up_easu : k == UP_RCAS ? sizeof k_up_rcas : sizeof k_up_fxaa;
+    const uint32_t *code = k == UP_BICUBIC ? k_up_bicubic : k == UP_SGSR ? k_up_sgsr : k == UP_FSR ? k_up_easu : k == UP_SCALEFORCE ? k_up_scaleforce : k == UP_RCAS ? k_up_rcas : k_up_fxaa;
+    size_t size = k == UP_BICUBIC ? sizeof k_up_bicubic : k == UP_SGSR ? sizeof k_up_sgsr : k == UP_FSR ? sizeof k_up_easu : k == UP_SCALEFORCE ? sizeof k_up_scaleforce : k == UP_RCAS ? sizeof k_up_rcas : sizeof k_up_fxaa;
     VkShaderModuleCreateInfo mc = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
     VkShaderModule m = VK_NULL_HANDLE; int ok = vkCreateShaderModule(g_vk.dev, &mc, NULL, &m) == VK_SUCCESS;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = g_upsq_pl,

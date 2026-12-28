@@ -16,6 +16,7 @@
 // - Compiled for the HTP in fp16 at first use (0.3-1 s, on the caller's worker thread) and kept as a context binary, <dir>/ctx_<key>_<groups>_<hash>.onnx (the hash of the
 //   model, which holds the weights and the frame's size), which the next start loads in about 0.1 s
 #include "npu_rt.h"
+#include "npu_check.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -242,26 +243,27 @@ npu_sess *npu_rt_make(const char *dir, const char *key, const uint32_t *w, size_
     if (nw < (size_t)weight_words(sh)) { why_set(why, nwhy, "%zu words of weights, not %d", nw, weight_words(sh)); return NULL; }
     size_t mn = 0; uint8_t *m = model(w, sh, ih, iw, oh, ow, &mn);
     if (!m) { why_set(why, nwhy, "no model for %ux%u -> %ux%u (not the network's step: %d stages, stride %d, %dx%d blocks; or out of memory)", iw, ih, ow, oh, sh->stages, sh->stride, sh->block, sh->block); return NULL; }
+    const int keep = key != NULL; if (!keep) key = "of the check";
     char ctx[700]; snprintf(ctx, sizeof ctx, "%s/ctx_%.16s_%ux%u_%016llx.onnx", dir, key, iw, ih, (unsigned long long)fnv64(m, mn));
     OrtSession *s = NULL; double t0 = now_ms(); const char *how = NULL;
-    if (!access(ctx, R_OK)) {   // the compiled form from an earlier start
+    if (keep && !access(ctx, R_OK)) {   // the compiled form from an earlier start
         OrtSessionOptions *so = sess_opts(NULL, why, nwhy);
         if (so) { OrtStatus *st = g_ort->CreateSession(g_env, ctx, so, &s); g_ort->ReleaseSessionOptions(so);
             if (st) { NLOG("[RED] [npu] %s: kept compiled form not loaded (%s): compiled again", ctx, g_ort->GetErrorMessage(st)); g_ort->ReleaseStatus(st); s = NULL; unlink(ctx); }
             else how = "its compiled form loaded"; }
     }
     if (!s) {
-        OrtSessionOptions *so = sess_opts(ctx, why, nwhy); if (!so) { free(m); return NULL; }
+        OrtSessionOptions *so = sess_opts(keep ? ctx : NULL, why, nwhy); if (!so) { free(m); return NULL; }
         OrtStatus *st = g_ort->CreateSessionFromArray(g_env, m, mn, so, &s); g_ort->ReleaseSessionOptions(so);
-        if (!ort_err(st, why, nwhy, "compiling the graph for the NPU")) { free(m); unlink(ctx); return NULL; }
-        how = access(ctx, R_OK) ? "compiled (its compiled form not kept)" : "compiled and kept";
+        if (!ort_err(st, why, nwhy, "compiling the graph for the NPU")) { free(m); if (keep) unlink(ctx); return NULL; }
+        how = !keep ? "compiled" : access(ctx, R_OK) ? "compiled (its compiled form not kept)" : "compiled and kept";
     }
     free(m);
     npu_sess *r = calloc(1, sizeof *r); if (!r) { g_ort->ReleaseSession(s); why_set(why, nwhy, "out of memory"); return NULL; }
     r->s = s; r->xd[0] = r->xd[1] = r->yd[0] = r->yd[1] = 1; r->xd[2] = ih; r->xd[3] = iw; r->yd[2] = oh; r->yd[3] = ow;
     r->xb = (size_t)ih * iw * 2; r->yb = (size_t)oh * ow * 2;
     if (!ort_err(g_ort->CreateCpuMemoryInfo(OrtDeviceAllocator, OrtMemTypeDefault, &r->mi), why, nwhy, "CreateCpuMemoryInfo")) { npu_rt_free(r); return NULL; }
-    NLOG("[npu] network %.16s, %ux%u to %ux%u: %s in %.0f ms (%s)", key, iw, ih, ow, oh, how, now_ms() - t0, ctx);
+    NLOG("[npu] network %.16s, %ux%u to %ux%u: %s in %.0f ms (%s)", key, iw, ih, ow, oh, how, now_ms() - t0, keep ? ctx : "not kept");
     return r;
 }
 
@@ -281,4 +283,32 @@ void npu_rt_free(npu_sess *s) {
     if (s->mi) g_ort->ReleaseMemoryInfo(s->mi);
     if (s->s) g_ort->ReleaseSession(s->s);
     free(s);
+}
+
+// See npu_check.h
+int npu_rt_check(const char *dir, char *detail, size_t nd, char *why, size_t nwhy) {
+    static const npu_shape sh = {3, NPU_CK_STEP, NPU_CK_BLK, 1}; const double t0 = now_ms(); int r = -1; npu_ck_res q = {0}; npu_sess *ss = NULL;
+    uint32_t *w = malloc(NPU_CK_WORDS * 4); _Float16 *k1 = malloc(256 * 256 * 2), *k2 = malloc(256 * 256 * 2), *k3 = malloc(NPU_CK_BLK * NPU_CK_BLK * 256 * 2);
+    _Float16 *p = malloc((size_t)NPU_CK_W * NPU_CK_H * 2), *in = malloc((size_t)NPU_CK_IW * NPU_CK_IH * 2), *out = malloc((size_t)NPU_CK_N * 2); float *ref = malloc((size_t)NPU_CK_N * 4);
+    if (!w || !k1 || !k2 || !k3 || !p || !in || !out || !ref) { why_set(why, nwhy, "out of memory"); goto done; }
+    npu_ck_weights(w); kernels(w, &sh, k1, k2, k3); npu_ck_picture(p);
+    if (!npu_ck_reference(k1, k2, k3, p, ref)) { why_set(why, nwhy, "out of memory"); goto done; }
+    const double t1 = now_ms();
+    if (!(ss = npu_rt_make(dir, NULL, w, NPU_CK_WORDS, &sh, NPU_CK_IH, NPU_CK_IW, NPU_CK_OH, NPU_CK_OW, why, nwhy))) goto done;
+    const double t2 = now_ms(); double ms = 0;
+    for (int i = 0; i < NPU_CK_SHIFTS; i++) {
+        int a, b; npu_ck_place(i, &a, &b); npu_ck_input(p, a, b, in);
+        for (int k = 0; k < NPU_CK_REPS; k++) {
+            memset(out, 0xFF, (size_t)NPU_CK_N * 2);   // (NaN: a run that leaves a result unwritten shows)
+            double t = now_ms(); if (!npu_rt_run(ss, in, out, why, nwhy)) { r = -1; goto done; }   // (no result to judge: another start may have one)
+            ms += now_ms() - t; npu_ck_compare(out, ref, a, b, &q);
+        }
+    }
+    r = npu_ck_ok(&q);
+    { int n = snprintf(detail, nd, "%ld of %ld results wrong, in %d of %d runs of %.2f ms; the largest difference %.4f (%.2f is let through)", q.wrong, (long)NPU_CK_N * q.runs, q.bad, q.runs, q.runs ? ms / q.runs : 0, (double)q.largest, (double)NPU_CK_TOL);
+      if (n > 0 && (size_t)n < nd && q.at[0]) snprintf(detail + n, nd - (size_t)n, "; the first at %d, %d", q.at[0] - 1, q.at[1] - 1); }
+    NLOG("%s[npu] the NPU's check: %s: %s (the exact results on the CPU %.0f ms, the graph %.0f, all of it %.0f)", r ? "" : "[RED] ", r ? "passed" : "NOT PASSED", detail, t1 - t0, t2 - t1, now_ms() - t0);
+done:
+    npu_rt_free(ss); free(w); free(k1); free(k2); free(k3); free(p); free(in); free(out); free(ref);
+    return r;
 }

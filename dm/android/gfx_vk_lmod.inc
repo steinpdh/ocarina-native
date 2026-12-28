@@ -77,6 +77,7 @@ static uint32_t *lm_code(const char *path, uint32_t miss, int alpha, int tff, ui
     uint32_t *fit = NULL; size_t fn = spv_fit(code, n, path, &fit); if (fn) { free(code); code = fit; n = fn; }
     uint32_t *sx = NULL; size_t sxn = spv_fit_shx(code, n, path, &sx); if (sxn) { free(code); code = sx; n = sxn; }   // after the subgroup rewrites: shuffles as ShuffleXor where the compiler crashes on them
     uint32_t *fs = NULL; size_t fsn = spv_fit_fsum(code, n, path, &fs); if (fsn) { free(code); code = fs; n = fsn; }   // after the subgroup rewrites: float atomic adds summed across the subgroup (spv_fsum.h)
+    uint32_t *bc = NULL; size_t bcn = spv_fit_bcast(code, n, path, &bc); if (bcn) { free(code); code = bc; n = bcn; }   // before it: fixed-lane shuffles as broadcasts, on a driver that gets it wrong (spv_bcast.h)
     uint32_t *sl = NULL; size_t sln = spv_fit_shlds(code, n, path, &sl); if (sln) { free(code); code = sl; n = sln; }   // after them: a compute module's shuffles through workgroup memory where each is a loop (spv_shlds.h)
     t_wg32 = 0;
     uint32_t *ly = NULL; size_t ln = spv_fit_layer(code, n, path, &ly); if (ln) { free(code); code = ly; n = ln; }

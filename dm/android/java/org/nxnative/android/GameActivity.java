@@ -25,9 +25,12 @@ public class GameActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         if (GEN2) { KeepTop.resumed(this, game(), true); RamOnline.hold(this, game()); }
+        if (!ran) { ran = true; new android.os.Handler(getMainLooper()).postDelayed(new Runnable() { public void run() { Launcher.skipNote(GameActivity.this).delete(); } }, Launcher.SKIP_OK_MS); }
         GameKeepAlive.start(this);   // from the foreground only (Android 12 and later refuse it from the background)
         LiveSettings.resumed(this, getIntent() != null ? getIntent().getStringExtra("game") : null);   // the launcher's changes since, where the game takes them as it runs
     }
+    boolean ran;   // this start's minute has begun (Launcher.skips: a game that ends within it has the launcher stay open at the next one)
+    @Override protected void onDestroy() { if (isFinishing()) Launcher.skipNote(this).delete(); super.onDestroy(); }   // closed by the player
     @Override protected void onPause() {
         if (GEN2) { RamOnline.letGo(); KeepTop.resumed(this, game(), false); }   // a suspended game takes no new memory: the firmware may manage its RAM again
         super.onPause();

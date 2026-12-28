@@ -100,6 +100,9 @@ static void pgd_make(pgd_rec *r, char kind, uint32_t drv, uint32_t host, const c
 // From the crash handler, on the crashing thread
 static void pgd_note(int fd, const pgd_rec *r) { if (fd >= 0) (void)!pwrite(fd, r, sizeof *r, 0); }
 
+// The record taken back, also from the crash handler: the process had used its memory mappings up, so the build is not to blame (gfx_vk_maps.inc)
+static void pgd_unnote(int fd) { if (fd >= 0) (void)!ftruncate(fd, 0); }
+
 // What the last start's crash left in the marker: 1 with the record in r. The marker is removed either way, so a record is taken once
 static int pgd_take(const char *path, pgd_rec *r) {
     int fd = open(path, O_RDONLY | O_CLOEXEC); if (fd < 0) return 0;

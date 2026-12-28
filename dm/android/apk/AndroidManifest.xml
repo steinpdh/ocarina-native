@@ -3,7 +3,7 @@
      (dm/android/front_android.c), and libnxloader.so (dm/android/loader.c), which starts the one the launcher picked; the launcher, the touch controls and the text box
      are in classes.dex (dm/android/java) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.nxnative.android" android:versionCode="3" android:versionName="0.1">
+    package="org.nxnative.android" android:versionCode="4" android:versionName="0.1">
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
     <uses-feature android:glEsVersion="0x00030000"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
@@ -38,7 +38,8 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Prepares the player's game from their own copy of it, which takes tens of minutes"/>
         </service>
         <!-- the launcher (dm/android/java Launcher.java): the app's entry, the games on the phone, then a game's settings; Play starts GameActivity -->
-        <activity android:name="org.nxnative.android.Launcher" android:exported="true"
+        <!-- singleTop: a tap on the icon reaches the launcher that is still open too (onNewIntent), for its Start with the game -->
+        <activity android:name="org.nxnative.android.Launcher" android:exported="true" android:launchMode="singleTop"
             android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density">
             <intent-filter>

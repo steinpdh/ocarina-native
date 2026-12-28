@@ -12,7 +12,7 @@
 // at once and is the next start's too (front_android.c panel.txt, which the launcher's settings screen takes in). Of the settings screen's choices those that can change as
 // the game runs are here: the 3D resolution, the upscaler, the anti-aliasing, the frame
 // rate, the NPU, the GPU clock floor, the fast CPU cores, the performance overlay and the controller's face buttons. The launcher's changes to these reach a game that
-// runs when it comes back to the front (LiveSettings.java). Not here: the shadow resolution (the game reads it in its graphics mode setup, at its start and a change of
+// runs when it comes back to the front (LiveSettings.java). At the foot: Close game (asked once more, as the progress since the last save goes), Launcher, Resume. Not here: the shadow resolution (the game reads it in its graphics mode setup, at its start and a change of
 // mode), the language, the GPU driver and the rumble, which the launcher offers to restart the game for (Launcher.resumeOrRestart)
 package org.nxnative.android;
 
@@ -62,17 +62,29 @@ import android.widget.TextView;
 import java.util.Locale;
 
 final class GameMenu {
-    // The upscaler that takes the game's 3D scene to its output (gfx_vk_upsq.inc: front_android.c k_upscalers' order; the fifth, bilinear, is env.txt's alone)
-    static final String[] UPS_NAME = {"Game's own", "Bicubic", "Snapdragon GSR", "AMD FSR 1"};
-    static final String[] UPS_NOTE = {"The Switch 2's upscaler network", "Catmull-Rom, 16 texels", "Qualcomm's SGSR 1", "EASU + RCAS sharpening"};
+    // The upscaler that takes the game's 3D scene to its output (gfx_vk_upsq.inc: front_android.c k_upscalers' order; the sixth, bilinear, is env.txt's alone)
+    static final String[] UPS_NAME = {"Game's own", "Bicubic", "Snapdragon GSR", "AMD FSR 1", "ScaleForce"};
+    static final String[] UPS_NOTE = {"The Switch 2's upscaler network", "Catmull-Rom, 16 texels", "Qualcomm's SGSR 1", "EASU + RCAS sharpening", "Crisp edges, no sharpening"};
     static final String[] AA_NAME = {"Original", "Original + FXAA"};
     static final String[] AA_NOTE = {"The game's own anti-aliasing", "And FXAA after the upscaler"};
     static final String[] HUD_NAME = {"Off", "Frame rate", "Full"};
     static final String[] HUD_NOTE = {"Nothing over the picture", "The frame rate alone, top left", "Frames, GPU, CPU, heat, battery, memory"};
     // front_android.c n_live's choices (Gamepad.nativeLive)
-    static final int LV_NPU = 0, LV_GPU_FLOOR = 1, LV_FAST_CORES = 2, LV_ROWS = 4, LV_ROWS_HI = 5, LV_HUD = 6, LV_ABXY = 7, LV_HUD_SEE = 8;
-    static final String[] ABXY_NAME = {"By position", "By label"};
-    static final String[] ABXY_NOTE = {"For an Xbox-style controller: the right-hand button is A", "For a controller that gives its buttons Nintendo's letters"};
+    static final int LV_NPU = 0, LV_GPU_FLOOR = 1, LV_FAST_CORES = 2, LV_ROWS = 4, LV_ROWS_HI = 5, LV_HUD = 6, LV_ABXY = 7, LV_HUD_SEE = 8, LV_SHARP = 9;
+    static final String[] ABXY_NAME = {"By position", "By label", "Custom"};
+    static final String[] ABXY_NOTE = {"For an Xbox-style controller: the right-hand button is A", "For a controller that gives its buttons Nintendo's letters", "Each button as you set it below"};
+    // The controller's face buttons (DM_PAD_ABXY) as the host counts them (front_android.c abxy_parse): 0 by position, 1 by label, else 256 and a map, two bits for each
+    // of Android's A, B, X and Y. A map is written as four letters, the game's button for each of those in that order
+    static final String FACES = "ABXY";
+    static boolean isMap(String v) { if (v == null || v.length() != 4) return false; for (int i = 0; i < 4; i++) if (v.indexOf(FACES.charAt(i)) < 0) return false; return true; }   // four letters with each of the four in them
+    static int abxy(String v) { if ("label".equals(v)) return 1; if (!isMap(v)) return 0; int n = 256; for (int i = 0; i < 4; i++) n |= FACES.indexOf(v.charAt(i)) << 2 * i; return n; }
+    static String abxyMap(int v) {   // the map a choice comes to: what Custom starts from
+        if (v < 256) return v == 1 ? "ABXY" : "BAYX";
+        StringBuilder s = new StringBuilder(); for (int i = 0; i < 4; i++) s.append(FACES.charAt(v >> 2 * i & 3)); return s.toString();
+    }
+    static String abxySwap(String map, int i, char to) {   // button i does `to` from now on, and the one that did takes what i had: every button of the game stays on one
+        char[] m = map.toCharArray(); m[map.indexOf(to)] = m[i]; m[i] = to; return new String(m);
+    }
     static final int IMMERSIVE = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;   // GameActivity.immersive's
 
@@ -225,6 +237,9 @@ final class GameMenu {
             int m = -1; try { m = Gamepad.nativeUpscaler(i); } catch (UnsatisfiedLinkError e) {}
             if (m != i) { Gamepad.nativeLog("[RED] menu: upscaler " + UPS_NAME[i] + " not taken (the host has " + m + ")"); return false; }
             Gamepad.nativeLog("gamepad: menu: upscaler " + UPS_NAME[i]); return true; } }));
+        int sharp = live(LV_SHARP, -1);   // the network's own sharpening (gfx_vk_upsq.inc vk_sharpness), in tenths of the game's
+        if (sharp >= 0) list.addView(slider("Game's sharpening", "Only with its own upscaler", Math.round(sharp / 10f), 10, new Step() { public void step(int i) {
+            live(LV_SHARP, i * 10); Gamepad.nativeLog("gamepad: menu: the game's sharpening " + (i * 10) + "%"); } }));
         if (a >= 0 && a < AA_NAME.length) list.addView(choice("Anti-aliasing", AA_NAME, AA_NAME, AA_NOTE, a, new Pick() { public boolean pick(int i) {
             int m = -1; try { m = Gamepad.nativeAntialias(i); } catch (UnsatisfiedLinkError e) {}
             if (m != i) { Gamepad.nativeLog("[RED] menu: anti-aliasing " + AA_NAME[i] + " not taken (the host has " + m + ")"); return false; }
@@ -263,12 +278,13 @@ final class GameMenu {
 
         // ---- Controls: the controller's face buttons (front_android.c abxy_live: from the next key press) ----
         int abxy = live(LV_ABXY, -1);
-        if (abxy >= 0 && abxy < ABXY_NAME.length) {
+        if (abxy >= 0) {
             list.addView(section("Controls"));
-            list.addView(choice("Controller face buttons", ABXY_NAME, ABXY_NAME, ABXY_NOTE, abxy, new Pick() { public boolean pick(int i) {
-                int m = live(LV_ABXY, i);
-                if (m != i) { Gamepad.nativeLog("[RED] menu: face buttons " + ABXY_NAME[i] + " not taken (the host has " + m + ")"); return false; }
+            final LinearLayout faces = new LinearLayout(ui); faces.setOrientation(LinearLayout.VERTICAL);   // Custom's four rows, there while it is chosen
+            list.addView(choice("Controller face buttons", ABXY_NAME, ABXY_NAME, ABXY_NOTE, Math.min(abxy, 2), new Pick() { public boolean pick(int i) {
+                if (!faces(faces, i < 2 ? i : abxy(abxyMap(live(LV_ABXY, -1))))) return false;
                 Gamepad.nativeLog("gamepad: menu: controller face buttons " + ABXY_NAME[i].toLowerCase(java.util.Locale.ROOT)); return true; } }));
+            list.addView(faces); faceRows(faces, abxy, -1);
         }
 
         // ---- The game's screen in the launcher (its Save rows, LauncherSaves.java, ask before closing the game: a save is never swapped under a running host) ----
@@ -278,12 +294,42 @@ final class GameMenu {
         // ---- The actions at the foot of the sheet (Material 3's side sheet: a divider, then its buttons, the main one last): the way back to the launcher, the game
         // going on behind it (Play there comes back to it), and Resume ----
         View div = new View(ui); div.setBackgroundColor(outlineVar); sheet.addView(div, new LinearLayout.LayoutParams(-1, Math.max(1, px(1))));
-        LinearLayout foot = new LinearLayout(ui); foot.setGravity(Gravity.CENTER_VERTICAL | Gravity.END); foot.setPadding(px(24), px(12), px(24), px(14));
-        foot.addView(button("Launcher", false, new Runnable() { public void run() { close(); pad.toLauncher(); } }));
-        View gap = new View(ui); foot.addView(gap, new LinearLayout.LayoutParams(px(8), 1));
-        foot.addView(button("Resume", true, new Runnable() { public void run() { close(); } }));
+        LinearLayout foot = new LinearLayout(ui); foot.setOrientation(LinearLayout.VERTICAL); foot.setPadding(px(16), px(12), px(16), px(14));
+        foot(foot, false);
         sheet.addView(foot);
         return root;
+    }
+    // Close game asks in the same place before it ends the game: the running game may hold progress its last save has not. Keep playing has the focus then, so a second press
+    // of A does not close it by accident
+    void foot(final LinearLayout foot, boolean ask) {
+        boolean had = foot.findFocus() != null; foot.removeAllViews();
+        if (ask) { TextView t = text("Close the game? Progress since your last save is lost.", 14, onSurface); t.setPadding(px(8), 0, px(8), px(10)); foot.addView(t); }
+        View[] b = ask ? new View[] {
+            button("Close game", false, new Runnable() { public void run() { close(); pad.quit(); } }),
+            button("Keep playing", true, new Runnable() { public void run() { foot(foot, false); } }) } : new View[] {
+            button("Close game", false, new Runnable() { public void run() { foot(foot, true); } }),
+            button("Launcher", false, new Runnable() { public void run() { close(); pad.toLauncher(); } }),
+            button("Resume", true, new Runnable() { public void run() { close(); } }) };
+        LinearLayout r = new LinearLayout(ui);   // side by side in equal shares of the sheet's width
+        for (int i = 0; i < b.length; i++) { LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(46), 1); if (i > 0) lp.leftMargin = px(4); r.addView(b[i], lp); }
+        foot.addView(r);
+        if (had) b[ask ? 1 : 0].requestFocus();
+    }
+    // Custom's rows: what each of the controller's buttons does in the game. Setting one gives the button that did it the other's (abxySwap)
+    boolean faces(LinearLayout box, int v) {   // -> the host took it
+        int m = live(LV_ABXY, v); if (m != v) { Gamepad.nativeLog("[RED] menu: face buttons " + abxyMap(v) + " not taken (the host has " + m + ")"); return false; }
+        View f = box.findFocus(); int at = -1; for (int i = 0; i < box.getChildCount(); i++) if (box.getChildAt(i) == f) at = i;
+        final LinearLayout b = box; final int now = v, on = at; b.post(new Runnable() { public void run() { if (open) faceRows(b, now, on); } });   // after the row's own change is drawn
+        return true;
+    }
+    void faceRows(final LinearLayout box, int v, int focus) {
+        box.removeAllViews(); if (v < 256) return;
+        final String map = abxyMap(v); String[] in = new String[4]; for (int i = 0; i < 4; i++) in[i] = "Game's " + FACES.charAt(i);
+        for (int i = 0; i < 4; i++) { final int k = i;
+            box.addView(choice("Controller's " + FACES.charAt(i), in, in, null, FACES.indexOf(map.charAt(i)), new Pick() { public boolean pick(int to) {
+                String m = abxySwap(map, k, FACES.charAt(to)); if (!faces(box, abxy(m))) return false;
+                Gamepad.nativeLog("gamepad: menu: controller face buttons " + m); return true; } })); }
+        if (focus >= 0 && focus < box.getChildCount()) box.getChildAt(focus).requestFocus();
     }
     // The 3D resolution's sizes: {rows, the drop-down's labels, the value box's (the pixels), the notes (the share and Original)}, the host's range kept; null: none
     String[][] sizes(int now) {
@@ -443,7 +489,8 @@ final class GameMenu {
     // Material 3's buttons: filled (the primary colour) for the main action, outlined for the other; 40 dp high, fully rounded; the focus a 3 dp ring around it
     View button(String label, boolean filled, final Runnable go) {
         TextView b = text(label, 14, filled ? onPrimary : primary); b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); b.setLetterSpacing(0.007f);
-        b.setGravity(Gravity.CENTER); b.setMinHeight(px(46)); b.setMinWidth(px(94)); b.setPadding(px(27), 0, px(27), 0); b.setFocusable(true); b.setClickable(true);
+        b.setGravity(Gravity.CENTER); b.setMinHeight(px(46)); b.setPadding(px(12), 0, px(12), 0); b.setFocusable(true); b.setClickable(true);
+        b.setSingleLine(); b.setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP);   // a narrow sheet or a large font size: the label shrinks into its share (foot)
         float rr = 20 * dp; int ins = px(3);
         GradientDrawable ring = new GradientDrawable(); ring.setCornerRadius(rr + ins); ring.setStroke(ins, onSurface);
         StateListDrawable s = new StateListDrawable();

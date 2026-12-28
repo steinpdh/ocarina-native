@@ -64,11 +64,12 @@ unless `--icon` names another; the game shows the same ocarina in its cover fram
 
 The launcher's screens have the app's version in the lower left corner (`Launcher.screen`). The game's settings screen shows the app's ocarina, the game's name and the settings the host reads (`Launcher.java`, its `Setting`
 rows): game language (`DM_LANG`, the game's own languages), 3D resolution (`DM_RENDER_ROWS`), frame rate (`DM_FPS_CAP`), shadow
-quality (`DM_SHADOW_TIER`), upscaler and anti-aliasing (`DM_VK_UPSCALER`, `DM_ANTIALIAS`), the performance overlay (`DM_HUD`: off, `fps` the frame rate alone, `1` all
+quality (`DM_SHADOW_TIER`), upscaler, the game's own sharpening and anti-aliasing (`DM_VK_UPSCALER`, `DM_VK_UPSCALER_GAME_SHARP`, `DM_ANTIALIAS`), the performance overlay (`DM_HUD`: off, `fps` the frame rate alone, `1` all
 of it; `Hud.java`, blended over the presented images at the top left, its background as transparent as `DM_HUD_TRANSPARENCY` asks), Keep the GPU clock up
 (`DM_VK_GPU_FLOOR=100`, `gfx_vk_floor.inc`: a KGSL power constraint on the Vulkan device's own contexts, offered on a phone with `/dev/kgsl-3d0`), Fast CPU cores for
 rendering (`DM_FAST_CORES=1`, `plat_android.c` with its rule `cpus_rule.h`: the replay and the recorder on the fastest CPUs, offered on a phone whose CPUs are not all as
-fast), the controller's face buttons (`DM_PAD_ABXY`), and game rumble and its strength (`DM_RUMBLE`, `DM_RUMBLE_GAIN`). Kept in the code but not offered
+fast), Start with the game (`SKIP_LAUNCHER`, the launcher's own and not in `launcher.txt`: `Launcher.skips`), the controller's face buttons (`DM_PAD_ABXY`: by position, by label, or
+Custom, a map of four letters), and game rumble and its strength (`DM_RUMBLE`, `DM_RUMBLE_GAIN`). Kept in the code but not offered
 (`AUTOTDP_ROW`, `TOUCH_ROWS`): CPU/GPU AutoTDP for AYN devices (`DM_AUTOTDP`, `autotdp.c`) and the touch controls' size, inset and height.
 
 Defaults come from the game's `defaults.txt`: the language, and the switches the profile lists in `dm/games/<id>/android_defaults.txt` (KEY=VALUE per line), which
@@ -86,6 +87,8 @@ as the game runs, each where the game and the phone have it:
 |---|---|---|
 | 3D resolution | `DM_RENDER_ROWS` | the state page the render-scale stubs read every frame (`loader.c` `dm_render_rows_live`): Ocarina of Time's level stub walks its dynamic resolution to the size, its view-size stubs compute the sizes again above the game's own. Dynamic (`dynamic`, where the profile lists the game's levels, `DM_RENDER_LEVELS`): the host picks one of them every frame for the frame rate chosen (`dm/gfx/nvn/dyn_rows.h`, `hle_nvn.c` `dyn_tick`) |
 | Upscaler, Anti-aliasing | `DM_VK_UPSCALER`, `DM_ANTIALIAS` | `gfx_vk_upsq.inc` `vk_upscaler`, `vk_antialias` |
+| Game's sharpening | `DM_VK_UPSCALER_GAME_SHARP` | `gfx_vk_upsq.inc` `vk_sharpness` (a slider, 10 % steps): the network's push constants are bound as a copy with its sharpening's strength scaled (`up_sharp_bank`), at 100 % as they are |
+| Controller face buttons | `DM_PAD_ABXY` | `front_android.c` `abxy_live` (`n_live` 7), from the next key press; Custom's four rows show under it |
 | Performance overlay | `DM_HUD` | `Gamepad.hudSet`: off, the frame rate alone, or all of it |
 | Overlay transparency | `DM_HUD_TRANSPARENCY` | `Hud.transparency`: the background's alpha at the overlay's next drawing (a slider, 5 % steps); the host keeps it for panel.txt (`n_live` 8) |
 | Frame rate | `DM_FPS_CAP` | `hle_nvn.c` `dm_fps_fixed_set`, on the unlocked frame step |
@@ -94,9 +97,10 @@ as the game runs, each where the game and the phone have it:
 | Fast CPU cores | `DM_FAST_CORES` | the replay's and the recorder's threads moved at once (`plat_android.c` `dm_android_fast_cores_live`) |
 
 Not in it: the shadow resolution (the game reads its tier in its graphics mode setup, at its start), AutoTDP (a worker that starts with the game), the console mode, the
-language, the game timing and the touch controls. Then **Export or import the save** (the launcher's screen of the game), and at the sheet's foot **Launcher** (the game
+language, the game timing and the touch controls. Then **Export or import the save** (the launcher's screen of the game), and at the sheet's foot **Close game** (asked once more in
+its place; `Gamepad.quit` ends the activity and its task, so the host saves its pipeline cache at the pause and leaves), **Launcher** (the game
 goes on behind it) and **Resume**. Every choice is written with the others to the game folder's `panel.txt` (`front_android.c` `panel_write`, `n_live`), which the next
-start reads over `launcher.txt` and the settings screen takes in.
+start reads over `launcher.txt` and the settings screen takes in, when it opens and when it comes back to the front (`Launcher.menuChoices`).
 
 It is Android's own views in a focusable window of its own, so a controller moves through it as through any Android screen: up and down from row to row (and out of the
 list to the close button and the foot's buttons), A opens a row's drop-down or turns its switch (Android's key maps fall A back to DPAD_CENTER and B to BACK), left and

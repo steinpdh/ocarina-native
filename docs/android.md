@@ -29,7 +29,7 @@ and the launcher's files. It runs the same tools as a computer would, and makes 
 - **Keep the `.nup` where it is.** The game reads its files from it at every start. If it was moved or deleted, **Play** says so and asks you to pick it again.
 - **After an app update** whose packing tools changed, the app prepares the game again before it lists it, since the new app may need other code or shaders.
   That Prepare keeps the shaders it can and takes a few minutes (3.4 minutes on an Odin 3, 4.8 on an Odin 2 Portal).
-- **Space:** about 8 GB besides the `.nup` while it runs; once the game is ready, its work is deleted, and about 4 GB stay (most of it the shaders' pack).
+- **Space:** about 10 GB besides the `.nup` while it runs; once the game is ready, its work is deleted, and about 4 GB stay (most of it the shaders' pack).
 - `prepare.log` and `status.json` in `files/prepare/0400486024DEC000/` say what it did, for a report.
 
 ## The first start
@@ -50,7 +50,7 @@ The settings screen says what each setting does and what it costs. The defaults 
 a later app has other defaults, and **Reset to tested defaults** goes back to them. The in-game menu changes most of them while the game runs ([In the game](#in-the-game)).
 
 **Changing settings while the game runs:** **Launcher** in the in-game menu leaves the game running behind the launcher. A setting changed there reaches the game
-when you go back to it (Play or Resume), as the in-game menu would set it: the 3D resolution, the frame rate, the upscaler, anti-aliasing, the performance
+when you go back to it (Play or Resume), as the in-game menu would set it: the 3D resolution, the frame rate, the upscaler, the game's sharpening, anti-aliasing, the performance
 overlay, the NPU, the GPU clock, the fast CPU cores and the face buttons. The game reads the shadow resolution, the language, the GPU driver and the rumble only at
 its start: when one of those changed, Play asks whether to restart the game (progress since the last save is lost) or go back to it without them.
 
@@ -62,16 +62,22 @@ its start: when one of those changed, Play asks whether to restart the game (pro
 - **Shadow quality:** the size of the sun's shadow maps. **Medium**, the default, draws them 1600 px a side, as a docked Switch 2; **Low** 1000 px, its handheld
   size, with thin shadows that change shape as the camera moves; **High** 3072 px, the sharpest. Measured on an Odin 3, Low and Medium cost the same GPU time, and
   High about 0.3 ms more at the castle.
-- **Upscaler** and **Anti-aliasing:** the game's own upscaler network by default, as on the Switch 2; Bicubic, Snapdragon GSR and AMD FSR 1 are faster scales.
-  Original + FXAA smooths edges after the upscaler.
+- **Upscaler** and **Anti-aliasing:** the game's own upscaler network by default, as on the Switch 2; Bicubic, Snapdragon GSR, AMD FSR 1 and ScaleForce are faster scales.
+  ScaleForce draws edges crisply without sharpening the rest, so the steps of the 3D picture's edges show too. Original + FXAA smooths edges after the upscaler.
+- **Game's sharpening:** the game's own upscaler ends with a sharpening step. 100 % (the default) is as the game made it; less makes the picture softer, without the thin bright and
+  dark rims sharpening leaves along edges, and 0 % turns it off. It has no effect with the other upscalers, which take the whole network's place.
 - **Performance overlay:** off by default; Frame rate shows the frame rate alone, Full adds a frame-time graph, the GPU's time and clock, the CPU, the temperature,
-  the battery and the memory. **Overlay transparency** lets the game show through its background: 0 % (the default) a solid block, 100 % the numbers alone,
+  the battery, the memory and the graphics driver with its version. **Overlay transparency** lets the game show through its background: 0 % (the default) a solid block, 100 % the numbers alone,
   with a dark halo that keeps them readable.
 - **Keep the GPU clock up** (Adreno): off by default, the GPU's clock left to the phone. On holds it at its highest clock: faster in some places, warmer, more battery.
 - **Fast CPU cores for rendering** (phones whose cores differ in speed): on by default. The game's two rendering threads run on the fastest cores: about 5 % more
   frames on an Odin 3, for about a fifth more power. Off keeps the phone cooler.
 - **Game language:** the language of the game's text, one of the 15 the game has; American English by default.
-- **Controls:** the controller's face buttons by position (an Xbox-style controller) or by label (one with Nintendo's letters), and rumble and its strength.
+- **Start with the game:** off by default. On, a tap on the app's icon starts the game at once with the settings as they are, and closing the game goes back to the home screen. What
+  Play would ask first (a first start's shaders, a missing `.nup`) is still asked. The launcher is one step away: **Launcher** in the in-game menu, or hold the app's icon and tap
+  **Settings**. When the game ended within a minute of its last start, the launcher stays open once, so a setting it cannot start with can be changed back.
+- **Controls:** the controller's face buttons by position (an Xbox-style controller), by label (one with Nintendo's letters) or **Custom**, each button on its own; and rumble and its
+  strength. Custom starts from the buttons as they were, and choosing a button for one gives its old one to the button that had it, so just X and Y swapped is one choice.
   The Odin 2s start by position, the Thor by label.
 - **On AYN's Snapdragon 8 Gen 2 handhelds** a new game starts at 1280 x 720 with AMD FSR 1, FXAA and the frame rate unlocked, on the built-in Turnip driver
   ([Another graphics driver](#another-graphics-driver)): the game's upscaler network takes a larger share of that GPU's frame. In Hyrule Field that is about
@@ -91,7 +97,8 @@ A line in `files/env.txt` sets a setting from the file: the game's screen shows 
 | 3D resolution | `DM_RENDER_ROWS` | the scene's rows: `960`, `810` (the game's own), `720`, `540`, or any other for tests; `dynamic` the game's own eight sizes, 810 to 480 rows |
 | Frame rate | `DM_FPS_CAP` | a rate in fps (`60`, `40`, `30`, `24`, `20`), `0` unlocked; both on the unlocked frame step, `DM_FPS_UNLOCK=1`, which the game's defaults set |
 | Shadow quality | `DM_SHADOW_TIER` | `0` Low, `1` Medium, `2` High |
-| Upscaler | `DM_VK_UPSCALER` | `game`, `bicubic`, `sgsr`, `fsr` |
+| Upscaler | `DM_VK_UPSCALER` | `game`, `bicubic`, `sgsr`, `fsr`, `scaleforce` |
+| Game's sharpening | `DM_VK_UPSCALER_GAME_SHARP` | `0` to `1`, the share of the game's own |
 | Anti-aliasing | `DM_ANTIALIAS` | `game`, `fxaa` |
 | Performance overlay | `DM_HUD` | `0` off, `fps` the frame rate alone, `1` full |
 | Overlay transparency | `DM_HUD_TRANSPARENCY` | `0` to `1` |
@@ -100,7 +107,7 @@ A line in `files/env.txt` sets a setting from the file: the game's screen shows 
 | Fast CPU cores for rendering | `DM_FAST_CORES` | `1`, `0` |
 | Game's upscaler on the NPU | `DM_VK_NPU` | `npu`, `0`; `gpu` runs the network's three parts on the GPU, a check of the split |
 | GPU driver | `DM_VK_DRIVER` | a driver file in `files/`, for tests ([Another graphics driver](#another-graphics-driver)) |
-| Controller face buttons | `DM_PAD_ABXY` | `position`, `label` |
+| Controller face buttons | `DM_PAD_ABXY` | `position`, `label`, or the game's buttons for the controller's A, B, X and Y as four letters (`BAYX` is by position, `ABXY` by label, `BAXY` by position with X and Y swapped) |
 | Game rumble | `DM_RUMBLE` | `1`, `0` |
 | Rumble strength | `DM_RUMBLE_GAIN` | `0` to `3` |
 
@@ -112,9 +119,12 @@ with why each is set, are in its profile's `android_defaults.txt` (`dm/games/040
 
 On a phone with a Snapdragon 8 Elite or 8 Gen 2, the NPU can do the matrix work of the game's upscaler network instead of the GPU: the same picture (it differs
 only in half-precision rounding), with 2 to 2.5 ms of the GPU's time a frame freed for the rest of the game. On an Odin 3: Zora's Fountain 24 to 29 fps, Hyrule Field
-29 to 33, at every 3D resolution. On an Odin 2 Portal at 960 x 540: Hyrule Field 24.5 fps, against 20.2 with the network on the GPU alone. Each size of the
-network is checked against the GPU's own result the first time it runs in a session, and stays on the GPU if they differ. On a Snapdragon 8 Gen 2 the NPU is offered
-only with the game's upscaler chosen (its default there is AMD FSR 1). It needs:
+29 to 33, at every 3D resolution. On an Odin 2 Portal at 960 x 540: Hyrule Field 24.5 fps, against 20.2 with the network on the GPU alone. Some
+handhelds' NPUs make errors, which show as white dots all over the picture. So the first start with the NPU on checks it before the game, once, in about two
+seconds: a calculation of the network's kind and size, against the exact result. An NPU that does not pass is not used, the game's upscaler runs on the GPU, and the
+NPU section says so; turning the NPU off and on there has it checked again, as an update of the phone's system does. On a Snapdragon 8 Gen 2 each size of the network
+is also checked against the GPU's own result the first time it runs in a session, and the NPU is offered only with the game's upscaler chosen (its default there is
+AMD FSR 1). It needs:
 
 1. **Two runtimes the app may not carry:** Microsoft's ONNX Runtime 1.21.0 (MIT) and Qualcomm's AI runtime 2.53.0 (Qualcomm's AI Stack License). The app
    downloads them from Maven Central into its own storage (91 MB, about 140 MB on the phone) and checks each file against the checksum it was built with. The
@@ -147,9 +157,10 @@ Android 16 run on Android 15).
 - **Each driver has its own shaders' cache**, so the first start on a new driver compiles the game's shaders again ([The first start](#the-first-start)).
 - **A driver that can't run** gets a `[RED] [vk] DM_VK_DRIVER …` line in the log saying why, and the game runs on the phone's driver. When a start with the driver
   crashes in its code, loses the GPU or ends in its first 30 seconds, the next start runs on the phone's driver once, and its start screen says why.
-- **On an Odin 3 on Android 15**, Qualcomm's 512.891.17 from StevenMXZ's repository ran Hyrule Field at 38.0 fps against 36.5 on the phone's own driver, Zora's
-  Fountain 28.4 against 27.0, with 220 to 300 MB less memory and up to 2 W less at a 30 fps cap; Turnip Gen8 V41 ran well below the phone's own driver
-  (2026-12-15).
+- **On an Odin 3 on Android 15**, Qualcomm's 512.891.17 from StevenMXZ's repository needs 4 to 8 % less of the GPU than the phone's own 512.800.72 in Hyrule Field,
+  Kakariko, the Deku Tree and at Zora's Fountain, and about the same in Castle Town's market (2026-12-24, 810 rows, the frame rate unlocked). With it, an unlocked frame rate steps down to the next
+  even one when it only just misses its own (40 fps in Kakariko instead of 54 uneven ones). Pictures can flash while the screen is recorded with it; none did
+  otherwise. Turnip Gen8 V41 ran well below the phone's own driver (2026-12-15).
 - For tests, `DM_VK_DRIVER=<file>.so` in `env.txt` names a driver file in `files/` instead.
 
 ## In the game
@@ -157,9 +168,9 @@ Android 16 run on Android 15).
 - **Touch controls** are drawn over the picture; touches no control takes go to the game's touch screen. A physical controller works as player 1 and hides them;
   rumble goes to the controller or the phone. Where the game aims by motion (its Motion-control aiming option), tilting the phone aims.
 - **Back** (the controller's or the phone's), or a controller's Mode or Menu key where Android passes it on, slides the in-game menu in from the right. The game
-  keeps running under it and takes no input. Its choices apply at once and are kept for the next start: the 3D resolution, the upscaler, anti-aliasing, the
+  keeps running under it and takes no input. Its choices apply at once and are kept for the next start: the 3D resolution, the upscaler, the game's sharpening, anti-aliasing, the
   performance overlay and its transparency, the frame rate, the NPU, the GPU clock, the fast CPU cores and the controller's face buttons. **Export or import the save** opens the game's screen in the
-  launcher, and **Launcher** goes there while the game keeps running behind it.
+  launcher, **Launcher** goes there while the game keeps running behind it, and **Close game** ends the game after asking once: progress since the last save is lost.
 
 ## Saves
 
@@ -183,12 +194,12 @@ and its shaders' cache. The `.nup` stays where it is, and so do the save and the
 
 ## Free space
 
-- **On the phone:** about 8 GB besides the `.nup` while the game is prepared, about 4 GB once it is ready, and about half a gigabyte for the shaders' cache after
+- **On the phone:** about 10 GB besides the `.nup` while the game is prepared, about 4 GB once it is ready, and about half a gigabyte for the shaders' cache after
   the first start (each graphics driver has its own).
 - **On a computer that packs a game** ([Building the app](#building-the-app)): the build keeps its files in a `<title ID>_build` folder beside the game's: the
   extracted game (its RomFS image is as large as the game), the game's shaders as one package and the shaders translated for Vulkan. The translated shaders take
-  about 12 to 14 times the package's size, and the translation needs about 20 times it for a while. Ocarina of Time's 42,848 shaders: a 0.54 GB package, 6.5 GB
-  translated, about 12 GB needed while they translate, on top of the extracted game. The build checks the drive before it translates, and stops with
+  about 7 times the package's size, and the translation needs about 12 times it for a while. Ocarina of Time's 42,848 shaders: a 0.54 GB package, 3.7 GB
+  translated, about 8.6 GB needed free while they translate, on top of the extracted game. The build checks the drive before it translates, and stops with
   `[RED] spv_build: not enough free space to translate … shaders` when it can't hold them; the shaders translated so far are kept.
 
 ## Logs and diagnostics

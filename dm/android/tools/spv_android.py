@@ -1069,11 +1069,14 @@ def npu_cut(k, data, files, res):
     files.update(parts); res['npu'] = 'cut'
     return [f'{k}: {line}']
 
-def post(src, dst, k):
-    """Shader k of folder src made ready, its files written into dst → (its counts for main's summary: depth variant, without one, extents known, read whole, size table
+def post(src, dst, k, spend=False):
+    """Shader k of folder src made ready, its files written into dst (spend: and its files in src removed then) → (its counts for main's summary: depth variant, without one, extents known, read whole, size table
     taken out, run-time row reads, a compute form made; the lines it prints). A pool job's result is these few numbers and lines, never the shader's bytes"""
-    try: return post_one(src, dst, k)
+    try: r = post_one(src, dst, k)
     except Exception as e: e.add_note(f'shader {k} in {src}'); raise   # the pool runs shaders out of order: the traceback names the one that stopped it
+    if spend:
+        for s in ('.spv', '.res.json', '.reader.spv'): (src / f'{k}{s}').unlink(missing_ok=True)
+    return r
 
 def put(p, data):   # a file written whole or not at all: to a temporary name, then renamed (a full disk midway leaves no cut-short file under the real name)
     t = p.with_name(p.name + '.tmp'); t.write_bytes(data); os.replace(t, p)
@@ -1179,10 +1182,11 @@ def pool(n):   # n workers for post() and spv_build.py's pools: processes, start
 def main(argv=None):   # argv: the command line's arguments (spv_build.py's call in the app's process); exceptions are the program's errors
     a = list(sys.argv[1:] if argv is None else argv); j = jobs_default()
     if a[:1] == ['-j']: j = int(a[1]); a = a[2:]
+    spend = a[:1] == ['--spend']; a = a[spend:]   # src is the caller's temporary folder: each shader's files leave it once dst has the shader, so the two never hold every shader twice
     src, dst = Path(a[0]), Path(a[1]); dst.mkdir(parents=True, exist_ok=True)
     keys = a[2:] or sorted(p.stem for p in src.glob('*.spv') if not p.name.endswith('.reader.spv'))
     import spv_android   # post by its module's name, not __main__'s: a worker interpreter imports it by that name
-    one = functools.partial(spv_android.post, src, dst)
+    one = functools.partial(spv_android.post, src, dst, spend=spend)
     nz = bad = eb = ew = ncs = npr = nrows = nemu = 0
     ex = None
     if (n := pool_size(j, len(keys))) > 1: ex = pool(n)

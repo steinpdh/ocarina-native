@@ -195,6 +195,46 @@ class PrepareStatus(unittest.TestCase):   # phone_pack.py prepare's status.json,
             self.assertEqual((j['phase'], j['done'], j['total']), ('final pass', 0, 0))
 
 
+class PrepareStops(unittest.TestCase):   # what the launcher shows when a step stops: the tool's own reason, in words a player can act on
+    def test_a_full_drive_is_named(self):   # spv_build.py's check and its line, as they are
+        import contextlib, io, tempfile
+        from unittest import mock
+        import phone_pack, spv_build   # pyright: ignore[reportMissingImports]
+        with tempfile.TemporaryDirectory() as d:
+            log = io.StringIO(); st = phone_pack.Status(d); out = phone_pack.Lines(log, st)
+            with contextlib.redirect_stdout(out), mock.patch.object(spv_build.shutil, 'disk_usage', return_value=mock.Mock(free=6_500_000_000)), self.assertRaises(SystemExit) as e:
+                spv_build.room(d, d, 42848, 541_000_000, 0)
+            t = phone_pack.why_stopped('dm/android/tools/spv_build.py', e.exception.code, out.red)
+            self.assertEqual(t, 'Not enough free space: translating the shaders needs about 8.6 GB free for a while, and there are 6.5 GB. Free 2.1 GB more, then start Prepare again. What is done already is kept')
+
+    def test_another_reason_or_none(self):
+        import phone_pack   # pyright: ignore[reportMissingImports]
+        self.assertEqual(phone_pack.why_stopped('a/spv_build.py', 1, 'spv_build: the translator is missing'), 'spv_build: the translator is missing')
+        self.assertEqual(phone_pack.why_stopped('a/spv_build.py', 1, ''), 'spv_build.py stopped: 1')
+
+    def test_a_tools_last_red_line_is_the_reason(self):
+        import contextlib, io, tempfile
+        import phone_pack   # pyright: ignore[reportMissingImports]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'tool.py'; f.write_text("print('[RED] first'); print('[RED] the reason'); print('after'); raise SystemExit(1)\n")
+            out = phone_pack.Lines(io.StringIO(), phone_pack.Status(d)); out.red = 'from the step before'
+            with contextlib.redirect_stdout(out), self.assertRaisesRegex(phone_pack.Error, '^the reason$'): phone_pack.run_script(f, [])
+            f.write_text('raise SystemExit(1)\n')
+            with contextlib.redirect_stdout(out), self.assertRaisesRegex(phone_pack.Error, '^tool.py stopped: 1$'): phone_pack.run_script(f, [])
+
+    def test_the_room_is_checked_before_the_first_step(self):
+        import tempfile
+        from unittest import mock
+        import phone_pack   # pyright: ignore[reportMissingImports]
+        with tempfile.TemporaryDirectory() as d:
+            work, game = Path(d) / 'w', Path(d) / 'g'; work.mkdir(); game.mkdir()
+            def room(free):
+                with mock.patch.object(phone_pack.shutil, 'disk_usage', return_value=mock.Mock(free=free)): phone_pack.first_room(work, game)
+            room(10_000_000_000)
+            with self.assertRaisesRegex(phone_pack.Error, 'about 10.0 GB free for a while, and there are 6.5 GB. Free 3.[56] GB more'): room(6_500_000_000)
+            (game / 'spv.pack').write_bytes(b''); room(1_000_000_000)   # an update: spv_build.py's own check counts what it keeps
+
+
 class PrepareSteps(unittest.TestCase):   # which of phone_pack.py prepare's steps a run does, as the launcher starts it again: after a pause, when done, after an update
     def test_a_step_runs_again_from_what_it_needs(self):
         import tempfile

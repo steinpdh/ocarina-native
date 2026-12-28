@@ -233,6 +233,7 @@ static void *prep_thread(void *p) {
     int r = vk_prewarm_first();
     if (r == 1) LOG("start-up list: compiled before the game; the game starts now");
     if (r == 2) LOG("start-up list: Play now: the game starts; the rest compiles beside play");
+    { void vk_npu_check_first(void); vk_npu_check_first(); }   // this phone's NPU checked before the game's upscaler runs on it, once: about two seconds (gfx_vk_npu.inc)
     if (atomic_load(&g_state) == ST_PREP) atomic_store(&g_state, ST_GAME);
     guest_start();
     return NULL;
@@ -644,6 +645,15 @@ static void sc_follow_window(void) {
 // on the main thread before each present, for the replay thread to read (front_vsync); and it presents each frame with its time
 static _Atomic uint64_t g_vs_at, g_vs_r;   // a vsync the swapchain reported, and the refresh period: as the swapchain reports it, then as fitted (vs_fit) (CLOCK_MONOTONIC ns; 0 = not known)
 static _Atomic uint64_t g_vs_host;   // the refresh the host's frame pacing counts in once the fit has one (VS_FAST less), else 0: g_vs_r
+// The pictures' times on the screen, in refreshes, newest last: written where the swapchain's reports come in (one thread), read by hle_nvn.c ul_tick (another). A reader that
+// falls behind loses the oldest
+enum { SHOWN_N = 64 }; static uint8_t g_pic_ref[SHOWN_N]; static _Atomic unsigned g_pic_w;
+int front_pictures_shown(uint8_t *out, int max) {
+    static unsigned r; unsigned w = atomic_load_explicit(&g_pic_w, memory_order_acquire); int n = 0;
+    if (w - r > SHOWN_N / 2) r = w - SHOWN_N / 2;
+    while (r != w && n < max) out[n++] = g_pic_ref[r++ % SHOWN_N];
+    return n;
+}
 uint64_t front_screen_refresh_ns(void) {   // hle_nvn.c ul_tick, present_period: the unlocked frame rate's holds count in these
     uint64_t h = atomic_load_explicit(&g_vs_host, memory_order_relaxed); return h ? h : atomic_load_explicit(&g_vs_r, memory_order_relaxed);
 }
@@ -748,6 +758,11 @@ static void vs_read(void) {   // the main thread, before a present
     static int stats = -1; if (stats < 0) { const char *e = getenv("DM_VK_PRESENT_STATS"); stats = e && *e == '1'; }
     uint64_t R = atomic_load_explicit(&g_vs_r, memory_order_relaxed);
     for (uint32_t i = 0; i < n; i++) vs_lq_add(&past[i], R);   // the display's latch (vs_lq_look)
+    if (R) { static uint64_t was;   // each picture's time on the screen, for the unlocked pacer (front_pictures_shown)
+        for (uint32_t i = 0; i < n; i++) { uint64_t a = past[i].actualPresentTime; if (!a) continue;
+            if (was && a > was) { uint64_t k = (a - was + R / 2) / R; unsigned w = atomic_load_explicit(&g_pic_w, memory_order_relaxed);
+                g_pic_ref[w % SHOWN_N] = (uint8_t)(k < 255 ? k : 255); atomic_store_explicit(&g_pic_w, w + 1, memory_order_release); }
+            was = a; } }
     if (stats && R) {
         static uint64_t last, hist[8], late, cnt, timed;
         for (uint32_t i = 0; i < n; i++) { uint64_t a = past[i].actualPresentTime; if (!a) continue;
@@ -1156,9 +1171,9 @@ static void JNICALL n_side(JNIEnv *e, jclass c, jboolean on) {   // the in-game 
 // The menu's upscaler and anti-aliasing (gfx_vk_upsq.inc vk_upscaler, vk_antialias: DM_VK_UPSCALER's and DM_ANTIALIAS's values in order): set >= 0 chooses from the next frame
 // on and writes both choices to the game folder's panel.txt, which the next start reads over launcher.txt and the launcher's settings screen takes in; -1 only reads.
 // Returns the choice in effect
-static const char *const k_upscalers[] = {"game", "bicubic", "sgsr", "fsr", "bilinear"}, *const k_antialias[] = {"game", "fxaa"};
-int vk_npu_live(int v), vk_gpu_floor_live(int v), vk_gpu_floor_pct(void), dm_android_fast_cores_live(int v), dm_render_rows_live(int rows), dm_render_rows_hi(void);
-static int abxy_live(int v);   // the controller's face buttons by position (0) or by label (1): DM_PAD_ABXY, below
+static const char *const k_upscalers[] = {"game", "bicubic", "sgsr", "fsr", "scaleforce", "bilinear"}, *const k_antialias[] = {"game", "fxaa"};
+int vk_sharpness(int set), vk_npu_live(int v), vk_gpu_floor_live(int v), vk_gpu_floor_pct(void), dm_android_fast_cores_live(int v), dm_render_rows_live(int rows), dm_render_rows_hi(void);
+static int abxy_live(int v); static const char *abxy_name(int v, char o[5]);   // the controller's face buttons by position (0), by label (1) or a map of their own: DM_PAD_ABXY, below
 static int g_hud_mode = -1;   // the menu's performance overlay (n_live LV_HUD: 0 off, 1 the frame rate, 2 all of it), for panel.txt; -1 not chosen there
 static const char *const k_hud[] = {"0", "fps", "1"};   // DM_HUD's values in that order
 static int g_hud_see = -1;   // the menu's overlay transparency (n_live LV_HUD_SEE: its background, 0 solid to 100 none; Hud.java draws it), for panel.txt; -1 not chosen there
@@ -1176,12 +1191,14 @@ static void panel_write(void) {   // every choice the menu has here, as it stand
     if ((v = dm_android_fast_cores_live(-1)) >= 0) fprintf(f, "DM_FAST_CORES=%d\n", v);
     if (g_hud_mode >= 0) fprintf(f, "DM_HUD=%s\n", k_hud[g_hud_mode]);
     if (g_hud_see >= 0) fprintf(f, "DM_HUD_TRANSPARENCY=%.2f\n", g_hud_see / 100.0);
-    fprintf(f, "DM_PAD_ABXY=%s\n", abxy_live(-1) ? "label" : "position");
+    if ((v = vk_sharpness(-1)) >= 0) fprintf(f, "DM_VK_UPSCALER_GAME_SHARP=%.2f\n", v / 100.0);
+    char ab[5]; fprintf(f, "DM_PAD_ABXY=%s\n", abxy_name(abxy_live(-1), ab));
     fclose(f);
 }
 // The menu's other live choices (GameMenu.java LV_*): what 0 the NPU, 1 the GPU clock floor, 2 the fast CPU cores (each 1 on, 0 off; 3 was Fewer plants, taken out on 2026-12-16), 4 the 3D views'
 // rows (0: Dynamic, loader.c dm_render_rows_live), 5 the most rows taken (read only), 6 the performance overlay (0 off, 1 the frame rate, 2 all of it: Gamepad.hudSet draws it, this keeps it for panel.txt),
-// 7 the controller's face buttons (0 by position, 1 by label: DM_PAD_ABXY), 8 the overlay's transparency (0 a solid background to 100 none: Hud.java draws it, this keeps it).
+// 7 the controller's face buttons (0 by position, 1 by label, ABXY_MAP and a map: DM_PAD_ABXY), 8 the overlay's transparency (0 a solid background to 100 none: Hud.java draws it, this keeps it),
+// 9 the game's own sharpening in percent of the game's (gfx_vk_upsq.inc vk_sharpness).
 // v < 0 only reads. -> the choice in effect, or -1 where there is none to make; a choice taken is written to panel.txt with the others
 static jint JNICALL n_live(JNIEnv *e, jclass c, jint what, jint v) {
     (void)e; (void)c; int m;
@@ -1194,6 +1211,7 @@ static jint JNICALL n_live(JNIEnv *e, jclass c, jint what, jint v) {
     case 6: if (v >= 0 && v <= 2) g_hud_mode = v; m = g_hud_mode; break;
     case 7: m = abxy_live(v); break;
     case 8: if (v >= 0 && v <= 100) g_hud_see = v; m = g_hud_see; break;
+    case 9: m = vk_sharpness(v); break;
     default: return -1;
     }
     if (v >= 0 && m == v) panel_write();
@@ -1230,6 +1248,8 @@ int dm_opmode(void);   // hle_oe.c
 static jint JNICALL n_opmode(JNIEnv *e, jclass c) { (void)e; (void)c; return dm_opmode(); }
 static jint JNICALL n_layout(JNIEnv *e, jclass c) { (void)e; (void)c; return DM_GAME_PAD_LAYOUT; }
 static jstring JNICALL n_env(JNIEnv *e, jclass c, jstring n) { (void)c; const char *u = (*e)->GetStringUTFChars(e, n, NULL); const char *v = u ? getenv(u) : NULL; (*e)->ReleaseStringUTFChars(e, n, u); return v ? (*e)->NewStringUTF(e, v) : NULL; }
+// The Vulkan driver that runs, for the overlay: "<vendor>\n<version>", null until the device is made
+static jstring JNICALL n_driver(JNIEnv *e, jclass c) { (void)c; const char *vk_driver_label(void), *v = vk_driver_label(); return v ? (*e)->NewStringUTF(e, v) : NULL; }
 static jlong JNICALL n_frames(JNIEnv *e, jclass c) { (void)e; (void)c; return (jlong)atomic_load(&g_frames); }   // the performance overlay's frame rate (Hud.java)
 static void JNICALL n_log(JNIEnv *e, jclass c, jstring s) { (void)c; const char *u = (*e)->GetStringUTFChars(e, s, NULL); LOG("%s", u ? u : ""); (*e)->ReleaseStringUTFChars(e, s, u); }
 // The Java side from the APK's classes.dex (java/, tools/build_apk.py), through the activity's class loader (a native thread's FindClass sees only the system's)
@@ -1246,7 +1266,8 @@ static void gamepad_start(void) {
         {"nativeGpuMs", "()F", (void *)n_gpu_ms}, {"nativeNpu", "([F)I", (void *)n_npu}, {"nativePrewarm", "()J", (void *)n_prewarm},
         {"nativeSide", "(Z)V", (void *)n_side}, {"nativeUpscaler", "(I)I", (void *)n_upscaler}, {"nativeUpscalerInfo", "([I)V", (void *)n_upscaler_info},
         {"nativeAntialias", "(I)I", (void *)n_antialias}, {"nativeFrameRate", "(I)I", (void *)n_frame_rate}, {"nativeRefreshHz", "()F", (void *)n_refresh_hz},
-        {"nativeLive", "(II)I", (void *)n_live}, {"nativePrepTap", "(FF)Z", (void *)n_prep_tap}};
+        {"nativeLive", "(II)I", (void *)n_live}, {"nativePrepTap", "(FF)Z", (void *)n_prep_tap},
+        {"nativeDriver", "()Ljava/lang/String;", (void *)n_driver}};
     if ((*e)->RegisterNatives(e, c, nm, sizeof nm / sizeof *nm)) { (*e)->ExceptionClear(e); LOG("[RED] Gamepad natives not registered"); return; }
     g_gp = (*e)->NewGlobalRef(e, c);
     void dm_haptics_android_init(JavaVM *vm, jclass cls, JNIEnv *e); dm_haptics_android_init(g_app->activity->vm, g_gp, e);
@@ -1287,23 +1308,45 @@ static void gamepad_reset(void) {   // the app went away: nothing stays held
 // DM_PAD_ABXY: how a controller's A, B, X and Y keys become the Switch's. position (the default): by where the button sits, as Android names them after an Xbox pad
 // (A bottom, B right, X left, Y top), so the Switch's A is the right-hand button. label: A to A and so on, for a controller whose firmware already gives those keys
 // Nintendo's labels: a Retroid Pocket G2 in its "Retro" layout sends BUTTON_A from its right button, which position turned into the Switch's B (droidplay-core#247)
+// Four letters, each of A, B, X and Y once: the Switch's buttons Android's A, B, X and Y are, in that order (the launcher's and the in-game menu's Custom): position is BAYX,
+// label ABXY, and BAXY swaps X and Y alone from position.
 // The in-game menu and the launcher's change while the game runs (LiveSettings.java) set it as the game runs (abxy_live, n_live 7): from the next key press
-static _Atomic int g_abxy = -1, g_abxy_said;   // 1 by label; each key's mapping said once in the log, again after a change
-static int abxy_label(void) { int v = atomic_load(&g_abxy); if (v < 0) { const char *e = getenv("DM_PAD_ABXY"); v = e && !strcmp(e, "label"); atomic_store(&g_abxy, v); } return v; }
-static int abxy_live(int v) {   // v 0 / 1 sets it, -1 reads; -> the mapping in effect
-    int now = abxy_label();
-    if ((v == 0 || v == 1) && v != now) { atomic_store(&g_abxy, v); atomic_store(&g_abxy_said, 0); LOG("controller: face buttons by %s from now on (was by %s)", v ? "label" : "position", now ? "label" : "position"); }
-    return abxy_label();
+enum { ABXY_POSITION, ABXY_LABEL, ABXY_MAP = 256 };   // ABXY_MAP: plus two bits a key from Android's A up, each the place in "ABXY" of the Switch's button (GameMenu.abxy)
+static _Atomic int g_abxy = -1, g_abxy_said;   // each key's mapping said once in the log, again after a change
+static int abxy_ok(int v) {   // position, label, or a map with each button once (one left out could not be pressed)
+    if (v < ABXY_MAP) return v == ABXY_POSITION || v == ABXY_LABEL;
+    int m = 0; for (int i = 0; i < 4; i++) m |= 1 << (v >> 2 * i & 3); return v < 2 * ABXY_MAP && m == 15;
+}
+static const char k_abxy[] = "ABXY";
+static int abxy_parse(const char *e) {   // -1: none of the three
+    if (!strcmp(e, "position")) return ABXY_POSITION; if (!strcmp(e, "label")) return ABXY_LABEL;
+    int v = ABXY_MAP; if (strlen(e) != 4) return -1;
+    for (int i = 0; i < 4; i++) { const char *p = strchr(k_abxy, e[i]); if (!p) return -1; v |= (int)(p - k_abxy) << 2 * i; }
+    return abxy_ok(v) ? v : -1;
+}
+static int abxy_to(int v, int i) { static const char pos[4] = {1, 0, 3, 2}; return v == ABXY_LABEL ? i : v == ABXY_POSITION ? pos[i] : v >> 2 * i & 3; }   // Android's key i (A, B, X, Y): the Switch's button, by the same order
+static const char *abxy_name(int v, char o[5]) {   // as DM_PAD_ABXY writes it
+    if (v == ABXY_POSITION) return "position"; if (v == ABXY_LABEL) return "label";
+    for (int i = 0; i < 4; i++) o[i] = k_abxy[v >> 2 * i & 3]; o[4] = 0; return o;
+}
+static int abxy_now(void) {
+    int v = atomic_load(&g_abxy); if (v >= 0) return v;
+    const char *e = getenv("DM_PAD_ABXY"); v = e && *e ? abxy_parse(e) : ABXY_POSITION;
+    if (v < 0) { LOG("[RED] DM_PAD_ABXY=%s: not position, label or the letters A, B, X and Y in any order: by position", e); v = ABXY_POSITION; }
+    atomic_store(&g_abxy, v); return v;
+}
+static int abxy_live(int v) {   // v >= 0 sets it, -1 reads; -> the mapping in effect
+    int now = abxy_now(); char a[5], b[5];
+    if (v >= 0 && v != now && abxy_ok(v)) { atomic_store(&g_abxy, v); atomic_store(&g_abxy_said, 0); LOG("controller: face buttons %s from now on (was %s)", abxy_name(v, a), abxy_name(now, b)); }
+    return abxy_now();
 }
 static uint64_t face_button(int32_t code) {
     int i = code == AKEYCODE_BUTTON_A ? 0 : code == AKEYCODE_BUTTON_B ? 1 : code == AKEYCODE_BUTTON_X ? 2 : code == AKEYCODE_BUTTON_Y ? 3 : -1;
     if (i < 0) return 0;
-    static const uint64_t pos[] = {DM_BTN_B, DM_BTN_A, DM_BTN_Y, DM_BTN_X}, lab[] = {DM_BTN_A, DM_BTN_B, DM_BTN_X, DM_BTN_Y};
-    static const char *const name[] = {"BUTTON_A", "BUTTON_B", "BUTTON_X", "BUTTON_Y"}, *const spos[] = {"B", "A", "Y", "X"}, *const slab[] = {"A", "B", "X", "Y"};
-    int label = abxy_label(), said = atomic_load(&g_abxy_said);   // each key's mapping said once, so a player's log shows which button became which
-    if (!(said >> i & 1)) { atomic_fetch_or(&g_abxy_said, 1 << i); LOG("controller: Android's %s is the Switch's %s (by %s; DM_PAD_ABXY=%s maps by %s)", name[i], label ? slab[i] : spos[i],
-                                                  label ? "label" : "position", label ? "position" : "label", label ? "position" : "label"); }
-    return label ? lab[i] : pos[i];
+    static const uint64_t btn[] = {DM_BTN_A, DM_BTN_B, DM_BTN_X, DM_BTN_Y};
+    int v = abxy_now(), t = abxy_to(v, i), said = atomic_load(&g_abxy_said); char n[5];   // each key's mapping said once, so a player's log shows which button became which
+    if (!(said >> i & 1)) { atomic_fetch_or(&g_abxy_said, 1 << i); LOG("controller: Android's BUTTON_%c is the Switch's %c (DM_PAD_ABXY=%s; position, label or a map such as BAXY)", k_abxy[i], k_abxy[t], abxy_name(v, n)); }
+    return btn[t];
 }
 static uint64_t key_button(int32_t code) {
     uint64_t f = face_button(code); if (f) return f;   // A, B, X and Y: by position or by label (DM_PAD_ABXY)
@@ -1409,7 +1452,7 @@ static void on_cmd(struct android_app *app, int32_t cmd) {
         // side menu, which took no focus. Ocarina of Time asks for focus notifications (oe::SetFocusHandlingMode 2), so it would be told it lost the focus at every opening
         case APP_CMD_LOST_FOCUS: gamepad_reset(); if (game && !atomic_load(&g_side)) dm_focus_set(2); break;
         // AutoTDP (autotdp.c) gives the device its own clocks back before anything else: the activity's onPause waits for this, at most 1.5 s
-        case APP_CMD_PAUSE: dm_autotdp_foreground(0); { void vk_gpu_turbo_off(void); vk_gpu_turbo_off(); } vkb_pipeline_cache_save(); atomic_store(&g_bg, 1); if (game) { dm_focus_set(3); hold_sync(); void dm_slow_flush(void); dm_slow_flush(); } break;
+        case APP_CMD_PAUSE: dm_autotdp_foreground(0); { void vk_gpu_turbo_off(void); vk_gpu_turbo_off(); } vkb_pipeline_cache_save(); atomic_store(&g_bg, 1); if (game) { dm_focus_set(3); hold_sync(); void dm_slow_flush(void); dm_slow_flush(); void vk_maps_log(void); vk_maps_log(); } break;
         case APP_CMD_RESUME: atomic_store(&g_bg, 0); dm_autotdp_foreground(1); if (game) { hold_sync(); dm_focus_set(1); } break;
         case APP_CMD_STOP: dm_autotdp_foreground(0); break;
         default: break;

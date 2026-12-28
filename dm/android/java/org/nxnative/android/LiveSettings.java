@@ -8,14 +8,15 @@ import java.util.Map;
 // The launcher's changes reach a game that runs (since 2026-12-16; before, a setting changed in the launcher while the game ran did nothing until a restart).
 // Play writes the game folder's launcher.txt and brings the game to the front; GameActivity.onResume then hands the file here. When it differs from the one the game
 // last took (its start read it as the host's environment, front_android.c env_file), each setting the game can change as it runs is set through the in-game menu's
-// own calls (GameMenu.java): the 3D resolution, the frame rate, the upscaler, the anti-aliasing, the NPU, the GPU clock floor, the fast CPU cores, the performance
+// own calls (GameMenu.java): the 3D resolution, the frame rate, the upscaler, the game's own sharpening, the anti-aliasing, the NPU, the GPU clock floor, the fast CPU cores, the performance
 // overlay and its transparency, and the controller's face buttons. A key env.txt names stays as env.txt set it (it wins over launcher.txt at a start too). The others (the shadow resolution,
 // the language, the GPU driver, the rumble) need a restart, which the launcher offers before it brings the game back (Launcher.resumeOrRestart). Coming back any
 // other way (Home, Recents) finds the file unchanged, so the in-game menu's choices since stay
 final class LiveSettings {
     // the launcher.txt keys taken as the game runs (Launcher.resumeOrRestart offers a restart for any other that changed)
-    static final String[] LIVE = {"DM_RENDER_ROWS", "DM_FPS_CAP", "DM_VK_UPSCALER", "DM_ANTIALIAS", "DM_HUD", "DM_VK_NPU", "DM_VK_GPU_FLOOR", "DM_FAST_CORES", "DM_PAD_ABXY", "DM_FPS_UNLOCK", "DM_HUD_TRANSPARENCY"};
-    static final String[] UPS = {"game", "bicubic", "sgsr", "fsr", "bilinear"}, AA = {"game", "fxaa"}, HUD = {"0", "fps", "1"};   // front_android.c k_upscalers, k_antialias, k_hud
+    static final String[] LIVE = {"DM_RENDER_ROWS", "DM_FPS_CAP", "DM_VK_UPSCALER", "DM_ANTIALIAS", "DM_HUD", "DM_VK_NPU", "DM_VK_GPU_FLOOR", "DM_FAST_CORES", "DM_PAD_ABXY", "DM_FPS_UNLOCK", "DM_HUD_TRANSPARENCY",
+        "DM_VK_UPSCALER_GAME_SHARP"};
+    static final String[] UPS = {"game", "bicubic", "sgsr", "fsr", "scaleforce", "bilinear"}, AA = {"game", "fxaa"}, HUD = {"0", "fps", "1"};   // front_android.c k_upscalers, k_antialias, k_hud
     static String seen;   // launcher.txt as the game last took it
 
     static void resumed(Activity a, String id) {
@@ -49,7 +50,8 @@ final class LiveSettings {
                 case "DM_VK_NPU": return set(GameMenu.LV_NPU, "npu".equals(v) ? 1 : 0);
                 case "DM_VK_GPU_FLOOR": return set(GameMenu.LV_GPU_FLOOR, "0".equals(v) ? 0 : 1);
                 case "DM_FAST_CORES": return set(GameMenu.LV_FAST_CORES, "1".equals(v) ? 1 : 0);
-                case "DM_PAD_ABXY": return set(GameMenu.LV_ABXY, "label".equals(v) ? 1 : 0);
+                case "DM_PAD_ABXY": return set(GameMenu.LV_ABXY, GameMenu.abxy(v));
+                case "DM_VK_UPSCALER_GAME_SHARP": try { return set(GameMenu.LV_SHARP, Math.round(100 * Math.max(0, Math.min(1, Float.parseFloat(v.trim()))))); } catch (NumberFormatException e) { return -1; }
                 case "DM_HUD": {
                     int want = indexOf(HUD, v); Gamepad g = Gamepad.view;
                     if (want < 0 || g == null) return -1;
@@ -78,7 +80,7 @@ final class LiveSettings {
             case "DM_RENDER_ROWS": return "3D resolution"; case "DM_FPS_CAP": return "Frame rate"; case "DM_VK_UPSCALER": return "Upscaler";
             case "DM_ANTIALIAS": return "Anti-aliasing"; case "DM_HUD": return "Performance overlay"; case "DM_VK_NPU": return "Upscaler on the NPU";
             case "DM_VK_GPU_FLOOR": return "Keep the GPU clock up"; case "DM_FAST_CORES": return "Fast CPU cores"; case "DM_PAD_ABXY": return "Controller face buttons";
-            case "DM_HUD_TRANSPARENCY": return "Overlay transparency";
+            case "DM_HUD_TRANSPARENCY": return "Overlay transparency"; case "DM_VK_UPSCALER_GAME_SHARP": return "Game's sharpening";
             default: return key;
         }
     }
